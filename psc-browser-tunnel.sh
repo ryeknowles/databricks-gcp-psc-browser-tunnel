@@ -12,7 +12,12 @@
 # unresolved, so the VM resolves the workspace names through the transit VPC's Cloud DNS
 # private zone and connects to the inbound endpoint.
 #
+# Day to day, use ./psc.sh (the same commands as psc.cmd on Windows): ./psc.sh setup once,
+# then ./psc.sh or the shortcut it makes. The commands below are the steps it runs.
+#
 # Commands:
+#     setup [find-settings options]
+#                     First run: settings, roles, VM, checks; then a shortcut and the tunnel
 #   0 find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto]
 #                     Check this computer, find the inbound endpoint (searching your projects
 #                     when none is named), the subnet and the workspace, and write the settings
@@ -21,11 +26,18 @@
 #   3 test-iam [--commands up,check,...] [--member group:...] [--terraform]
 #                     Which permissions each command needs, and the grants that fix gaps
 #   4 check           From the VM: resolve the workspace names and call the workspace over HTTPS
-#   5 tunnel [--no-browser]
-#                     Open the SOCKS proxy and a Chrome profile that uses it (Ctrl-C closes it)
+#   5 tunnel [--no-browser] [--keep-vm]
+#                     Open the SOCKS proxy and a Chrome profile that uses it. Starts the VM if
+#                     it's stopped (AUTO_STOP=1 stops it again on close), reconnects when the
+#                     connection drops, and closes when the tunnel's Chrome quits, on Ctrl-C,
+#                     or on `stop`. Run again while open, it opens another Chrome window.
 #   6 test-path       While the tunnel is open: where the browser's workspace traffic goes
 #   7 down [--yes] [--remove-key]
 #                     Delete the VM, then the firewall rule unless another VM carries its tag
+#     stop            Close the tunnel open in another terminal
+#     status          Settings file, VM, tunnel and the tunnel's Chrome
+#     check-all       test-firewall, test-iam and check
+#     shortcut        A Desktop shortcut (and, on macOS, an app in ~/Applications) for the tunnel
 #     rdp             Forward localhost:RDP_PORT to the VM's port 3389 through IAP
 #
 # Settings come from the file named by CONFIG (default: psc-browser-tunnel.env next to
@@ -49,6 +61,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 CHECKS="$SCRIPT_DIR/psc_tunnel_checks.py"
+CONFIG_FROM_ENV=${CONFIG:+1}
 CONFIG=${CONFIG:-$SCRIPT_DIR/psc-browser-tunnel.env}
 STATE_DIR="$HOME/.psc-browser-tunnel"
 LOG_DIR="${TMPDIR:-/tmp}/psc-browser-tunnel"
@@ -56,7 +69,7 @@ IAP_RANGE=35.235.240.0/20
 
 SETTINGS="PROJECT NETWORK_PROJECT REGION WORKSPACE_REGION ZONE NETWORK SUBNET WORKSPACE_URL
   VM_NAME MACHINE_TYPE IMAGE_FAMILY IMAGE_PROJECT KMS_KEY TAG FW_RULE LABELS SOCKS_PORT RDP_PORT
-  MODE CHROME_PROFILE_DIR GCLOUD_ACCOUNT DRY_RUN SSH_KEY OS_LOGIN_KEY_TTL"
+  MODE CHROME_PROFILE_DIR GCLOUD_ACCOUNT DRY_RUN SSH_KEY OS_LOGIN_KEY_TTL AUTO_STOP"
 
 is_setting() { case " $(echo $SETTINGS) " in *" $1 "*) return 0 ;; esac; return 1; }
 
@@ -76,8 +89,10 @@ read_settings_file() {
       \"*\") val=${val#\"}; val=${val%\"} ;;
       \'*\') val=${val#\'}; val=${val%\'} ;;
     esac
-    is_setting "$key" && eval "_file_$key=\$val"
+    # Keys this script doesn't use (another tool's, or a typo) are skipped.
+    if is_setting "$key"; then eval "_file_$key=\$val"; fi
   done < "$f"
+  return 0
 }
 read_settings_file "$CONFIG"
 for v in $SETTINGS; do
@@ -109,6 +124,9 @@ GCLOUD_ACCOUNT=${GCLOUD_ACCOUNT:-}
 DRY_RUN=${DRY_RUN:-0}
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/psc_jump}
 OS_LOGIN_KEY_TTL=${OS_LOGIN_KEY_TTL-1d}
+AUTO_STOP=${AUTO_STOP:-0}
+TUNNEL_STATE="$STATE_DIR/tunnel-$VM_NAME.state"
+SELF_PATH="$SCRIPT_DIR/psc-browser-tunnel.sh"
 case "$SSH_KEY" in "~/"*) SSH_KEY="$HOME/${SSH_KEY#\~/}" ;; esac
 case "$CHROME_PROFILE_DIR" in "~/"*) CHROME_PROFILE_DIR="$HOME/${CHROME_PROFILE_DIR#\~/}" ;; esac
 
@@ -145,9 +163,25 @@ need() {
   exit 1
 }
 
+# The account gcloud will use, read from its configuration files; asking gcloud takes a
+# couple of seconds, so it's the fallback.
+active_account() {
+  local dir=${CLOUDSDK_CONFIG:-$HOME/.config/gcloud} name file acct=""
+  if [ -n "${CLOUDSDK_CORE_ACCOUNT:-}" ]; then echo "$CLOUDSDK_CORE_ACCOUNT"; return 0; fi
+  name=${CLOUDSDK_ACTIVE_CONFIG_NAME:-}
+  [ -n "$name" ] || name=$(cat "$dir/active_config" 2>/dev/null || echo default)
+  file="$dir/configurations/config_$name"
+  if [ -f "$file" ]; then
+    acct=$(awk '/^[ \t]*\[/ { s = $0; gsub(/[][ \t]/, "", s); next }
+      s == "core" && /^[ \t]*account[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$file")
+  fi
+  [ -n "$acct" ] || acct=$(gcloud config get-value account 2>/dev/null || true)
+  echo "$acct"
+}
+
 show_account() {
   local acct
-  acct=$(gcloud config get-value account 2>/dev/null || true)
+  acct=$(active_account)
   [ -n "$acct" ] || die "no active gcloud account; run: gcloud auth login"
   step "gcloud account: $acct"
 }
@@ -167,9 +201,12 @@ ws_host() {
 PY=
 resolve_py() {
   [ -n "$PY" ] && return 0
+  local cache="$STATE_DIR/python-path"
+  if [ -f "$cache" ]; then PY=$(cat "$cache"); [ -x "$PY" ] && return 0; fi
   PY=$(gcloud info --format='value(basic.python_location)' 2>/dev/null || true)
   [ -x "$PY" ] || PY=$(command -v python3 || true)
   [ -n "$PY" ] || die "no Python found (gcloud's or python3)"
+  mkdir -p "$STATE_DIR" && printf '%s\n' "$PY" > "$cache"
 }
 py() { resolve_py; "$PY" "$@"; }
 
@@ -188,7 +225,8 @@ port_open() {
 
 # --------------------------------------------------------------------------- IAP and ssh
 
-IAP_PID=; IAP_PORT=; SSH_PID=
+IAP_PID=; IAP_PORT=; IAP_LOG=; IAP_RPORT=; IAP_ERR=; SSH_PID=
+TUNNEL_OPENED=0; STOP_VM=0; PAUSE_ON_ERROR=0
 stop_iap() {
   if [ -n "$IAP_PID" ]; then
     pkill -P "$IAP_PID" 2>/dev/null || true
@@ -197,74 +235,172 @@ stop_iap() {
     IAP_PID=
   fi
 }
-cleanup() {
+stop_ssh() {
   if [ -n "$SSH_PID" ]; then kill "$SSH_PID" 2>/dev/null || true; wait "$SSH_PID" 2>/dev/null || true; SSH_PID=; fi
+}
+# Runs on every exit. set -e is off here, and the VM stop comes before any output: when the
+# terminal window is closed, writing to it fails.
+cleanup() {
+  local rc=$?
+  set +e
+  stop_ssh
   stop_iap
+  [ "$TUNNEL_OPENED" = 1 ] && rm -f "$TUNNEL_STATE" "$TUNNEL_STATE.stop"
+  if [ "$STOP_VM" = 1 ]; then
+    # --async returns at once; the VM stops in the background and starts again next time.
+    gcloud compute instances stop "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --async --quiet >/dev/null 2>&1
+  fi
+  [ "$TUNNEL_OPENED" = 1 ] && step "Tunnel closed"
+  [ "$STOP_VM" = 1 ] && step "Stopping $VM_NAME (AUTO_STOP=1); it starts again the next time you open the tunnel"
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 130 ] && [ "$rc" -ne 129 ] && [ "$PAUSE_ON_ERROR" = 1 ] && [ -t 0 ]; then
+    read -r -p "Press Enter to close " _
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+trap 'exit 129' HUP
 
-# Forwards a free local port to the VM's port $1 through IAP, in the background. Sets IAP_PORT.
-start_iap() {
-  local rport=$1 i log
+# Forwards a free local port to the VM's port $1 through IAP, in the background, and returns
+# while gcloud is still loading (a few seconds); wait_iap waits for it.
+start_iap_nowait() {
+  IAP_RPORT=$1
   resolve_py
   IAP_PORT=$(py "$CHECKS" free-port)
   mkdir -p "$LOG_DIR"
-  log="$LOG_DIR/iap-$IAP_PORT.log"
-  gray "+ gcloud compute start-iap-tunnel $VM_NAME $rport --local-host-port=127.0.0.1:$IAP_PORT --zone $ZONE --project $PROJECT"
-  gcloud compute start-iap-tunnel "$VM_NAME" "$rport" --local-host-port="127.0.0.1:$IAP_PORT" \
-    --zone "$ZONE" --project "$PROJECT" > "$log" 2>&1 &
+  IAP_LOG="$LOG_DIR/iap-$IAP_PORT.log"
+  gray "+ gcloud compute start-iap-tunnel $VM_NAME $IAP_RPORT --local-host-port=127.0.0.1:$IAP_PORT --zone $ZONE --project $PROJECT"
+  gcloud compute start-iap-tunnel "$VM_NAME" "$IAP_RPORT" --local-host-port="127.0.0.1:$IAP_PORT" \
+    --zone "$ZONE" --project "$PROJECT" > "$IAP_LOG" 2>&1 &
   IAP_PID=$!
-  for i in $(seq 1 60); do
+}
+
+# Waits for the tunnel from start_iap_nowait. On failure sets IAP_ERR to gcloud's error line
+# (4003: IAP can't reach the VM's port 22, because the VM is still starting or no firewall
+# rule lets IAP's range in) and returns 1.
+wait_iap() {
+  local i
+  for i in $(seq 1 120); do
     port_open "$IAP_PORT" && return 0
     kill -0 "$IAP_PID" 2>/dev/null || break
-    sleep 1
+    sleep 0.5
   done
   stop_iap
-  warn "The IAP tunnel to port $rport didn't open. gcloud said:"
-  grep -v -E 'NumPy|increasing_the_tcp|please see|^WARNING: *$|^ *$' "$log" | sed 's/^/        /' || true
+  IAP_ERR=$(grep '^ERROR' "$IAP_LOG" 2>/dev/null | tr '\n' ' ' || true)
+  [ -n "$IAP_ERR" ] || IAP_ERR=$(grep -v -E 'NumPy|increasing_the_tcp|please see|^WARNING: *$|^ *$' "$IAP_LOG" 2>/dev/null | tr '\n' ' ' || true)
   return 1
 }
 
-# Creates the SSH key if needed and adds it to your OS Login profile. Sets OSL_USER. The OS
-# Login calls name PROJECT: with another organization's project as gcloud's default, adding
-# the key failed with "does not have permission to access users instance".
+start_iap() {
+  start_iap_nowait "$1"
+  wait_iap || { warn "The IAP tunnel to port $1 didn't open: $IAP_ERR"; return 1; }
+}
+
+# Creates the SSH key if needed and adds it to your OS Login profile, or renews it there; sets
+# OSL_USER. That happens only when the key has less than an hour left (or with --force), which
+# saves two gcloud calls on most runs. The OS Login calls name PROJECT: with another organization's
+# project as gcloud's default, adding the key failed with "does not have permission to
+# access users instance".
 OSL_USER=
 init_oslogin_key() {
+  local force=0 pub acct cache="$STATE_DIR/oslogin.cache" now c_acct c_key c_user c_exp secs exp=0 note="" info
+  [ "${1:-}" = --force ] && force=1
   if [ ! -f "$SSH_KEY" ]; then
     step "Creating SSH key $SSH_KEY"
     mkdir -p "$(dirname "$SSH_KEY")"
     ssh-keygen -t ed25519 -f "$SSH_KEY" -C psc-browser-tunnel || die "ssh-keygen failed"
   fi
-  local note=""; [ -n "$OS_LOGIN_KEY_TTL" ] && note=", expires in $OS_LOGIN_KEY_TTL"
-  step "Adding $SSH_KEY.pub to your OS Login profile$note"
-  if [ -n "$OS_LOGIN_KEY_TTL" ]; then
-    gcloud compute os-login ssh-keys add --key-file="$SSH_KEY.pub" --ttl="$OS_LOGIN_KEY_TTL" --project "$PROJECT" --format=none \
-      || die "adding the key to OS Login failed"
-  else
-    gcloud compute os-login ssh-keys add --key-file="$SSH_KEY.pub" --project "$PROJECT" --format=none || die "adding the key to OS Login failed"
+  pub=$(tr -d '\r\n' < "$SSH_KEY.pub")
+  acct=$(active_account)
+  now=$(date +%s)
+  if [ "$force" = 0 ] && [ -f "$cache" ]; then
+    c_acct=$(sed -n 's/^account=//p' "$cache"); c_key=$(sed -n 's/^key=//p' "$cache")
+    c_user=$(sed -n 's/^user=//p' "$cache"); c_exp=$(sed -n 's/^expires=//p' "$cache")
+    if [ "$c_acct" = "$acct" ] && [ "$c_key" = "$pub" ] && [ -n "$c_user" ] &&
+      { [ "$c_exp" = 0 ] || [ "${c_exp:-0}" -gt $((now + 3600)) ]; }; then
+      OSL_USER=$c_user
+      ok "OS Login key already in your profile (user $OSL_USER)"
+      return 0
+    fi
   fi
+  [ -n "$OS_LOGIN_KEY_TTL" ] && note=", expires in $OS_LOGIN_KEY_TTL"
+  # Adding a key that's already in the profile leaves its expiry as it was (tested
+  # 2026-12-14); `ssh-keys update --ttl` renews it. So read the profile first.
   resolve_py
-  OSL_USER=$(gcloud compute os-login describe-profile --project "$PROJECT" --format=json | py "$CHECKS" oslogin-user) \
-    || die "couldn't read your OS Login profile"
+  info=$(gcloud compute os-login describe-profile --project "$PROJECT" --format=json | py "$CHECKS" oslogin-user "$SSH_KEY.pub") \
+    || info=""
+  OSL_USER=${info%%$'\t'*}
+  if [ "${info#*$'\t'}" = present ]; then
+    if [ -n "$OS_LOGIN_KEY_TTL" ]; then
+      step "Renewing $SSH_KEY.pub in your OS Login profile$note"
+      gcloud compute os-login ssh-keys update --key-file="$SSH_KEY.pub" --ttl="$OS_LOGIN_KEY_TTL" --project "$PROJECT" --format=none \
+        || die "renewing the key in OS Login failed"
+    fi
+  else
+    step "Adding $SSH_KEY.pub to your OS Login profile$note"
+    if [ -n "$OS_LOGIN_KEY_TTL" ]; then
+      gcloud compute os-login ssh-keys add --key-file="$SSH_KEY.pub" --ttl="$OS_LOGIN_KEY_TTL" --project "$PROJECT" --format=none \
+        || die "adding the key to OS Login failed"
+    else
+      gcloud compute os-login ssh-keys add --key-file="$SSH_KEY.pub" --project "$PROJECT" --format=none || die "adding the key to OS Login failed"
+    fi
+    if [ -z "$OSL_USER" ]; then
+      OSL_USER=$(gcloud compute os-login describe-profile --project "$PROJECT" --format=json | py "$CHECKS" oslogin-user) \
+        || die "couldn't read your OS Login profile"
+    fi
+  fi
   [ -n "$OSL_USER" ] || die "your OS Login profile has no POSIX account"
+  if [ -n "$OS_LOGIN_KEY_TTL" ]; then
+    secs=$(py "$CHECKS" ttl-seconds "$OS_LOGIN_KEY_TTL")
+    if [ -n "$secs" ]; then exp=$((now + secs)); else exp=$now; fi
+  fi
+  mkdir -p "$STATE_DIR"
+  printf 'account=%s\nkey=%s\nuser=%s\nexpires=%s\n' "$acct" "$pub" "$OSL_USER" "$exp" > "$cache"
   ok "OS Login user $OSL_USER"
 }
 
+guest_host_keys() {
+  gcloud compute instances get-guest-attributes "$VM_NAME" --zone "$ZONE" --project "$PROJECT" \
+    --query-path=hostkeys/ --format='value(key,value)' 2>/dev/null || true
+}
+
 # Writes the VM's host keys, published as guest attributes, to a known_hosts file of its own.
+# --prefer-cache uses the file from an earlier run: the keys only change when the VM is
+# created again, and a failed connection fetches them again.
 STRICT=accept-new
 init_known_hosts() {
-  local kh="$STATE_DIR/known_hosts-$VM_NAME" keys n
+  local kh="$STATE_DIR/known_hosts-$VM_NAME" keys n ga i
   mkdir -p "$STATE_DIR"
-  keys=$(gcloud compute instances get-guest-attributes "$VM_NAME" --zone "$ZONE" --project "$PROJECT" \
-    --query-path=hostkeys/ --format='value(key,value)' 2>/dev/null || true)
+  if [ "${1:-}" = --prefer-cache ] && [ -s "$kh" ]; then
+    ok "Host keys from an earlier run; ssh checks them strictly"
+    STRICT=yes
+    return 0
+  fi
+  keys=$(guest_host_keys)
+  if [ -z "$keys" ]; then
+    # A VM that has just been created publishes its keys once the guest agent is up.
+    resolve_py
+    ga=$(gcloud compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format=json 2>/dev/null |
+      py -c 'import json,sys
+try: d = json.load(sys.stdin)
+except ValueError: d = {}
+print(next((i.get("value", "") for i in (d.get("metadata") or {}).get("items") or [] if i.get("key") == "enable-guest-attributes"), ""))' || true)
+    case "$ga" in
+      [Tt][Rr][Uu][Ee])
+        gray "  (waiting for the VM to publish its host keys; it is still starting)"
+        for i in $(seq 1 24); do
+          sleep 5
+          keys=$(guest_host_keys)
+          [ -n "$keys" ] && break
+        done ;;
+    esac
+  fi
   if [ -n "$keys" ]; then
     printf '%s\n' "$keys" | awk -F'\t' -v h="$VM_NAME" 'NF >= 2 { print h, $1, $2 }' > "$kh"
     n=$(wc -l < "$kh" | tr -d ' ')
     ok "Host keys from the VM's guest attributes ($n); ssh checks them strictly"
     STRICT=yes
   else
-    warn "The VM publishes no host keys (enable-guest-attributes isn't TRUE); ssh accepts the first key it sees"
+    warn "The VM publishes no host keys (enable-guest-attributes isn't TRUE, or the guest agent isn't running); ssh accepts the first key it sees"
     STRICT=accept-new
   fi
 }
@@ -297,6 +433,79 @@ vm_script() {
     fi
   done
   return "$rc"
+}
+
+# The VM's status (RUNNING, TERMINATED, ...), empty when it doesn't exist.
+vm_status() {
+  gcloud compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(status)' 2>/dev/null || true
+}
+
+# Starts the VM if it's stopped or suspended, and waits until it runs. Sets STARTED_VM=1 if it
+# had to start it.
+STARTED_VM=0
+start_jump_vm() {
+  local st i
+  st=$(vm_status)
+  [ -n "$st" ] || die "VM $VM_NAME doesn't exist in $PROJECT, $ZONE. Create it with ./psc.sh setup or $SELF_PATH up"
+  STARTED_VM=0
+  [ "$st" = RUNNING ] && return 0
+  STARTED_VM=1
+  # A VM that's still stopping (for example right after an AUTO_STOP close) or starting is
+  # waited for, then started or resumed.
+  for i in $(seq 1 60); do
+    case "$st" in
+      RUNNING) return 0 ;;
+      TERMINATED|STOPPED)
+        step "Starting $VM_NAME (it was stopped)"
+        gray "+ gcloud compute instances start $VM_NAME --zone $ZONE --project $PROJECT --quiet"
+        gcloud compute instances start "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --quiet || die "starting $VM_NAME failed"
+        return 0 ;;
+      SUSPENDED)
+        step "Resuming $VM_NAME"
+        gray "+ gcloud compute instances resume $VM_NAME --zone $ZONE --project $PROJECT --quiet"
+        gcloud compute instances resume "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --quiet || die "resuming $VM_NAME failed"
+        return 0 ;;
+      *)
+        [ "$i" = 1 ] && step "$VM_NAME is $st; waiting"
+        sleep 3
+        st=$(vm_status) ;;
+    esac
+  done
+  warn "$VM_NAME is still $st"
+}
+
+# The tunnel that `tunnel` keeps open, from its state file. A file left by a tunnel that's
+# gone is removed. The process start time guards against a reused process ID.
+proc_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+state_value() { sed -n "s/^$1=//p" "$TUNNEL_STATE" 2>/dev/null; }
+tunnel_open() {
+  [ -f "$TUNNEL_STATE" ] || return 1
+  local pid start
+  pid=$(state_value pid); start=$(state_value pid_start)
+  if [ -n "$pid" ] && [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]; then return 0; fi
+  rm -f "$TUNNEL_STATE" "$TUNNEL_STATE.stop"
+  return 1
+}
+
+# The main process of the Chrome that uses the tunnel's profile, if it's running.
+# The profile path goes in through the environment, not awk's arguments, so that awk's own
+# command line doesn't match.
+tunnel_chrome_pid() {
+  ps -A -ww -o pid= -o args= 2>/dev/null | PSC_D="--user-data-dir=$CHROME_PROFILE_DIR" awk '
+    BEGIN { d = ENVIRON["PSC_D"] }
+    $0 ~ /--type=/ { next }
+    found { next }
+    { i = index($0, d); if (!i) next; c = substr($0, i + length(d), 1); if (c == "" || c == " ") { print $1; found = 1 } }'
+}
+
+# Asks a question with a default answer; the default when there's no terminal.
+ask_yes() {
+  local prompt=$1 def=${2:-Y} a hint="[Y/n]"
+  [ "$def" = N ] && hint="[y/N]"
+  if [ ! -t 0 ]; then [ "$def" = Y ]; return; fi
+  read -r -p "$prompt $hint " a || a=""
+  [ -z "$a" ] && { [ "$def" = Y ]; return; }
+  case "$a" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
 # --------------------------------------------------------------------------- commands
@@ -406,8 +615,12 @@ launch_chrome() {
     proxy_args=(--proxy-pac-url="$(pac_data_url "$h")")
   fi
   local args=(--user-data-dir="$CHROME_PROFILE_DIR" --no-first-run --no-default-browser-check "${proxy_args[@]}" "https://$h/")
-  if [ "$(uname)" = Darwin ] && open -Ra "Google Chrome" 2>/dev/null; then
-    open -na "Google Chrome" --args "${args[@]}"
+  if [ "$(uname)" = Darwin ]; then
+    if ! open -na "Google Chrome" --args "${args[@]}" 2>/dev/null; then
+      warn "Couldn't start Google Chrome. Install it from https://www.google.com/chrome/, or start it with:"
+      printf ' %q' "${args[@]}"; echo
+      return 0
+    fi
   elif command -v google-chrome >/dev/null 2>&1; then
     nohup google-chrome "${args[@]}" >/dev/null 2>&1 &
   elif command -v chromium >/dev/null 2>&1; then
@@ -420,38 +633,110 @@ launch_chrome() {
   ok "Chrome started with the profile in $CHROME_PROFILE_DIR"
 }
 
+# Starts ssh -D through the IAP tunnel and waits for the proxy. On a failure it fetches the host
+# keys and adds the OS Login key again (in case either changed), then retries: a VM that has
+# just started needs up to a minute before sshd answers.
+open_proxy() {
+  local attempts=$1 i w
+  for i in $(seq 1 "$attempts"); do
+    if [ -z "$IAP_PID" ] || ! kill -0 "$IAP_PID" 2>/dev/null; then start_iap_nowait 22; fi
+    # gcloud tests the connection when it starts and quits if port 22 doesn't answer (4003),
+    # which is what a starting VM does for up to a minute.
+    if ! wait_iap; then
+      if [ "$i" -eq "$attempts" ]; then warn "The IAP tunnel to port 22 didn't open: $IAP_ERR"; return 1; fi
+      warn "IAP can't reach the VM's port 22 yet (attempt $i of $attempts); the VM may still be starting. Retrying in 5 seconds"
+      sleep 5
+      continue
+    fi
+    set_ssh_opts
+    ssh "${SSH_OPTS[@]}" -N -D "127.0.0.1:$SOCKS_PORT" -o ExitOnForwardFailure=yes \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$OSL_USER@127.0.0.1" &
+    SSH_PID=$!
+    for w in $(seq 1 60); do
+      kill -0 "$SSH_PID" 2>/dev/null || break
+      port_open "$SOCKS_PORT" && return 0
+      sleep 0.5
+    done
+    stop_ssh
+    [ "$i" -eq "$attempts" ] && break
+    if [ "$i" -eq 1 ]; then init_known_hosts; init_oslogin_key --force; fi
+    warn "The proxy didn't open (attempt $i of $attempts); the VM may still be starting. Retrying in 10 seconds"
+    sleep 10
+  done
+  return 1
+}
+
 cmd_tunnel() {
-  local browser=1 a i h
+  local browser=1 keep_vm=0 a h attempts=3 how vm_note="" seen=0 missing=0 since rc
   for a in "$@"; do
-    case "$a" in --no-browser) browser=0 ;; *) die "unknown option $a" ;; esac
+    case "$a" in
+      --no-browser) browser=0 ;;
+      --keep-vm) keep_vm=1 ;;
+      --pause-on-error) PAUSE_ON_ERROR=1 ;;
+      *) die "unknown option $a" ;;
+    esac
   done
   need PROJECT ZONE
   case "$MODE" in split|all) ;; *) die "MODE must be split or all" ;; esac
-  show_account
   h=$(ws_host)
-  port_open "$SOCKS_PORT" && die "port $SOCKS_PORT is already in use; set SOCKS_PORT or close the other tunnel"
+
+  if tunnel_open; then
+    ok "The tunnel is already open on 127.0.0.1:$(state_value socks), since $(state_value started)"
+    [ "$browser" = 1 ] && launch_chrome "$h"
+    return 0
+  fi
+  port_open "$SOCKS_PORT" && die "Port $SOCKS_PORT is in use by another program; set SOCKS_PORT to a free port"
+  show_account
+
+  # gcloud takes a few seconds to load; let it do that while the checks below run.
+  start_iap_nowait 22
+  start_jump_vm
+  [ "$AUTO_STOP" = 1 ] && [ "$keep_vm" = 0 ] && STOP_VM=1
   init_oslogin_key
-  init_known_hosts
-  start_iap 22 || die "the IAP tunnel didn't open"
-  set_ssh_opts
+  init_known_hosts --prefer-cache
+  [ "$STARTED_VM" = 1 ] && attempts=20
+
   step "SOCKS5 proxy on 127.0.0.1:$SOCKS_PORT through $VM_NAME (IAP); browser mode: $MODE"
-  gray "+ ssh$(printf ' %q' "${SSH_OPTS[@]}") -N -D 127.0.0.1:$SOCKS_PORT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 $OSL_USER@127.0.0.1"
-  ssh "${SSH_OPTS[@]}" -N -D "127.0.0.1:$SOCKS_PORT" -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
-    "$OSL_USER@127.0.0.1" &
-  SSH_PID=$!
-  for i in $(seq 1 60); do
-    port_open "$SOCKS_PORT" && break
-    kill -0 "$SSH_PID" 2>/dev/null || { wait "$SSH_PID" || true; SSH_PID=; die "ssh exited before the proxy opened"; }
-    sleep 1
-  done
-  port_open "$SOCKS_PORT" || die "the proxy on port $SOCKS_PORT didn't open"
+  open_proxy "$attempts" || die "the proxy on port $SOCKS_PORT didn't open"
+  TUNNEL_OPENED=1
   ok "Proxy open on 127.0.0.1:$SOCKS_PORT"
+  mkdir -p "$STATE_DIR"
+  rm -f "$TUNNEL_STATE.stop"
+  printf 'socks=%s\npid=%s\npid_start=%s\nstarted=%s\nmode=%s\n' \
+    "$SOCKS_PORT" "$$" "$(proc_start $$)" "$(date '+%Y-%m-%d %H:%M')" "$MODE" > "$TUNNEL_STATE"
   [ "$browser" = 1 ] && launch_chrome "$h"
-  step "Ctrl-C closes the tunnel. To check the traffic path, run $0 test-path in another terminal"
-  local rc=0
-  wait "$SSH_PID" || rc=$?
-  SSH_PID=
-  warn "ssh exited with $rc"
+  [ "$STOP_VM" = 1 ] && vm_note=", and stops the VM"
+  if [ "$browser" = 0 ]; then
+    step "Ctrl-C or ./psc.sh stop closes the tunnel$vm_note."
+  else
+    if [ "$(uname)" = Darwin ]; then how="Quitting the tunnel's Chrome (Cmd-Q; closing its window leaves Chrome running)"
+    else how="Closing the tunnel's Chrome window"; fi
+    step "$how closes the tunnel$vm_note. So do Ctrl-C and ./psc.sh stop."
+  fi
+
+  since=$(date +%s)
+  while true; do
+    sleep 3
+    if [ -f "$TUNNEL_STATE.stop" ]; then step "Stop requested"; break; fi
+    if [ "$browser" = 1 ]; then
+      if [ -n "$(tunnel_chrome_pid)" ]; then seen=1; missing=0
+      elif [ "$seen" = 1 ]; then
+        missing=$((missing + 1))
+        if [ "$missing" -ge 2 ]; then step "The tunnel's Chrome was closed"; break; fi
+      elif [ $(( $(date +%s) - since )) -gt 60 ]; then
+        # Chrome never showed up with this profile; keep the tunnel until Ctrl-C.
+        browser=0
+        warn "Chrome with the tunnel's profile isn't running; Ctrl-C closes the tunnel"
+      fi
+    fi
+    if ! kill -0 "$SSH_PID" 2>/dev/null; then
+      rc=0; wait "$SSH_PID" 2>/dev/null || rc=$?
+      SSH_PID=
+      warn "The connection dropped (ssh exited with $rc); reconnecting"
+      stop_iap
+      if open_proxy 20; then ok "Reconnected"; else bad "Couldn't reconnect"; break; fi
+    fi
+  done
 }
 
 cmd_test_path() {
@@ -547,11 +832,142 @@ cmd_down() {
   fi
   if [ "$remove_key" = 1 ] && [ -f "$SSH_KEY.pub" ]; then
     change gcloud compute os-login ssh-keys remove --key-file="$SSH_KEY.pub" --project "$PROJECT"
+    # The next run adds the key again instead of trusting the record of an earlier add.
+    [ "$DRY_RUN" = 1 ] || rm -f "$STATE_DIR/oslogin.cache"
   elif [ -n "$OS_LOGIN_KEY_TTL" ]; then
     ok "The OS Login key expires on its own (OS_LOGIN_KEY_TTL=$OS_LOGIN_KEY_TTL); --remove-key takes it off now"
   fi
   step "Done. The Chrome profile in $CHROME_PROFILE_DIR is kept; delete the folder if you don't need it"
 }
+
+cmd_setup() {
+  step "Setup 1 of 5: settings"
+  "$SELF_PATH" find-settings "$@" || return 1
+  # find-settings may have written the file; a fresh run reads it.
+  exec "$SELF_PATH" _setup2
+}
+
+cmd_setup2() {
+  local st v
+  [ -f "$CONFIG" ] || { bad "No settings file was written; setup stops here"; return 1; }
+  step "Setup 2 of 5: your roles"
+  "$SELF_PATH" test-iam || { bad "Grant the roles above (or ask someone who can), then run ./psc.sh setup again"; return 1; }
+
+  step "Setup 3 of 5: the jump VM"
+  st=$(vm_status)
+  if [ -n "$st" ]; then
+    ok "$VM_NAME already exists ($st)"
+  else
+    ask_yes "Create $VM_NAME in $PROJECT and its firewall rule? It costs about \$13 a month while it runs (an e2-small in us-central1, at list prices)" Y || return 1
+    "$SELF_PATH" up || return 1
+  fi
+
+  step "Setup 4 of 5: checks"
+  "$SELF_PATH" test-firewall || { bad "Fix the firewall findings above, then run ./psc.sh setup again"; return 1; }
+  "$SELF_PATH" check || { bad "The VM cannot reach the workspace through the endpoint; see Troubleshooting in the README"; return 1; }
+
+  step "Setup 5 of 5: convenience"
+  if ! grep -q '^[[:space:]]*AUTO_STOP=' "$CONFIG"; then
+    v=0
+    ask_yes "Stop the VM whenever you close the tunnel? It then costs about \$1 a month instead of \$13, and opening the tunnel takes about 40 seconds longer" N && v=1
+    checks write-settings "AUTO_STOP=$v"
+  fi
+  ask_yes "Add a Desktop shortcut that opens the workspace through the tunnel?" Y && cmd_shortcut
+  ok "Setup done. Next time, use the shortcut or ./psc.sh"
+  ask_yes "Open the tunnel now?" Y && exec "$SELF_PATH" tunnel
+  return 0
+}
+
+cmd_stop() {
+  local pid i
+  tunnel_open || { ok "No tunnel is open"; return 0; }
+  pid=$(state_value pid)
+  date > "$TUNNEL_STATE.stop"
+  step "Asking the tunnel (process $pid) to close"
+  for i in $(seq 1 20); do [ -f "$TUNNEL_STATE" ] || break; sleep 0.5; done
+  if [ -f "$TUNNEL_STATE" ]; then
+    warn "It didn't answer; ending process $pid and what it started"
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    rm -f "$TUNNEL_STATE" "$TUNNEL_STATE.stop"
+  fi
+  ok "Tunnel closed"
+}
+
+cmd_status() {
+  local st pid
+  step "Settings"
+  if [ -f "$CONFIG" ]; then ok "$CONFIG"; else bad "No settings file at $CONFIG; run ./psc.sh setup"; return 0; fi
+  echo "  Workspace  $WORKSPACE_URL"
+  echo "  VM         $VM_NAME in $PROJECT, $ZONE"
+  echo "  Mode       $MODE, SOCKS port $SOCKS_PORT, AUTO_STOP=$AUTO_STOP"
+  show_account
+  step "VM"
+  st=$(vm_status)
+  if [ -z "$st" ]; then warn "Doesn't exist (or you can't see it); ./psc.sh setup creates it"
+  elif [ "$st" = RUNNING ]; then ok RUNNING
+  else ok "$st; opening the tunnel starts it"; fi
+  step "Tunnel"
+  if tunnel_open; then ok "Open on 127.0.0.1:$(state_value socks) since $(state_value started), mode $(state_value mode) (process $(state_value pid))"
+  else echo "  Not open"; fi
+  pid=$(tunnel_chrome_pid)
+  if [ -n "$pid" ]; then ok "The tunnel's Chrome is running (process $pid)"; else echo "  The tunnel's Chrome isn't running"; fi
+}
+
+cmd_check_all() {
+  local rc=0 c
+  for c in test-firewall test-iam check; do "$SELF_PATH" "$c" || rc=1; done
+  if [ "$rc" = 0 ]; then ok "All checks passed"; else bad "Some checks failed; see above"; fi
+  return "$rc"
+}
+
+# A Desktop shortcut that opens the tunnel: a .command file on macOS (it opens Terminal),
+# plus an app in ~/Applications that runs it; a .desktop entry on Linux.
+cmd_shortcut() {
+  local name="Databricks via $VM_NAME" env_part="" cmdfile app desk entry
+  [ -n "${CONFIG_FROM_ENV:-}" ] && env_part="export CONFIG=$(printf '%q' "$CONFIG"); "
+  mkdir -p "$STATE_DIR"
+  if [ "$(uname)" = Darwin ]; then
+    cmdfile="$STATE_DIR/$name.command"
+    printf '#!/bin/bash\n# Opens %s through the PSC browser tunnel.\n%scd %q && exec ./psc-browser-tunnel.sh tunnel --pause-on-error\n' \
+      "$WORKSPACE_URL" "$env_part" "$SCRIPT_DIR" > "$cmdfile"
+    chmod +x "$cmdfile"
+    if cp "$cmdfile" "$HOME/Desktop/$name.command" 2>/dev/null; then ok "Shortcut: $HOME/Desktop/$name.command"
+    else warn "Couldn't write to ~/Desktop; open $cmdfile instead"; fi
+    app="$HOME/Applications/$name.app"
+    mkdir -p "$HOME/Applications"
+    if osacompile -o "$app" -e "do shell script \"open \" & quoted form of \"$cmdfile\"" 2>/dev/null; then
+      ok "App: $app (Spotlight can find it)"
+    else
+      warn "Couldn't create the app in ~/Applications; the Desktop shortcut works without it"
+    fi
+  else
+    entry="[Desktop Entry]
+Type=Application
+Name=$name
+Comment=Opens $WORKSPACE_URL through the PSC browser tunnel
+Path=$SCRIPT_DIR
+Exec=${env_part:+env \"CONFIG=$(desktop_quote "$CONFIG")\" }\"$(desktop_quote "$SCRIPT_DIR/psc-browser-tunnel.sh")\" tunnel --pause-on-error
+Terminal=true
+Icon=google-chrome
+Categories=Network;"
+    desk="$HOME/.local/share/applications/databricks-via-$VM_NAME.desktop"
+    mkdir -p "$(dirname "$desk")"
+    if printf '%s\n' "$entry" > "$desk" && chmod +x "$desk"; then ok "Menu entry: $desk"; else warn "Couldn't write $desk"; fi
+    if [ -d "$HOME/Desktop" ]; then
+      if cp "$desk" "$HOME/Desktop/" 2>/dev/null && chmod +x "$HOME/Desktop/databricks-via-$VM_NAME.desktop"; then
+        ok "Shortcut: $HOME/Desktop/databricks-via-$VM_NAME.desktop (your desktop may ask you to allow launching it)"
+      else
+        warn "Couldn't write the Desktop shortcut; the menu entry works without it"
+      fi
+    fi
+  fi
+  return 0
+}
+
+# A value for a quoted argument in a .desktop Exec line: \, " , ` and $ are escaped with a
+# backslash, and % is doubled (Desktop Entry Specification, "The Exec key").
+desktop_quote() { printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/%/%%/g'; }
 
 cmd_rdp() {
   need PROJECT ZONE
@@ -572,6 +988,12 @@ case "$cmd" in
   test-iam) cmd_test_iam "$@" ;;
   check) cmd_check ;;
   tunnel) cmd_tunnel "$@" ;;
+  setup) cmd_setup "$@" ;;
+  _setup2) cmd_setup2 ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  check-all) cmd_check_all ;;
+  shortcut) cmd_shortcut ;;
   test-path) cmd_test_path ;;
   down) cmd_down "$@" ;;
   rdp) cmd_rdp ;;

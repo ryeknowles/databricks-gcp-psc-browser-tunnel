@@ -2,7 +2,7 @@
 
 This tool lets you open a Databricks on Google Cloud workspace in the browser on your own computer when the workspace only accepts traffic over inbound (front-end) Private Service Connect (PSC). It creates a small Linux jump VM in the transit VPC that holds your inbound PSC endpoint. It reaches that VM through Identity-Aware Proxy (IAP) TCP forwarding and starts a separate Chrome window that sends the workspace traffic through the VM.
 
-- macOS and Linux: `psc-browser-tunnel.sh`, one script with a command per step, including commands that find your settings, check the firewalls and your permissions, and check where the traffic goes. It runs `psc_tunnel_checks.py`, next to it, for those checks. See [Quick start](#quick-start-macos-and-linux).
+- macOS and Linux: `psc.sh`, which runs `psc-browser-tunnel.sh` (one script with a command per step, with the checks in `psc_tunnel_checks.py` next to it): `./psc.sh setup` once, then a shortcut or `./psc.sh` to open the workspace. See [Quick start](#quick-start-macos-and-linux).
 - Windows: `psc.cmd`, which runs the PowerShell scripts in `windows` (one per step, with the same checks): `psc setup` once, then a shortcut or `psc` to open the workspace. See [Windows computers](#windows-computers).
 
 Both connect the same way, read the same settings file, and use their own SSH key and per-VM known hosts file (see [SSH keys and host keys](#ssh-keys-and-host-keys)).
@@ -14,6 +14,7 @@ The VM needs no external IP address, no service account, and no extra packages. 
 - [How it works](#how-it-works)
 - [Before you start](#before-you-start)
 - [Quick start (macOS and Linux)](#quick-start-macos-and-linux)
+  - [Every day on macOS and Linux](#every-day-on-macos-and-linux)
 - [Commands](#commands)
 - [Settings](#settings)
   - [Finding the values](#finding-the-values)
@@ -80,24 +81,42 @@ You don't need to work these out: `test-iam` (or `3-Test-Iam.ps1`) names the one
 ```bash
 git clone https://github.com/ryeknowles/databricks-gcp-psc-browser-tunnel.git
 cd databricks-gcp-psc-browser-tunnel
-
-./psc-browser-tunnel.sh find-settings   # checks this computer, finds your settings, writes the file
-./psc-browser-tunnel.sh test-iam        # do you have the roles? prints the grants if not
-./psc-browser-tunnel.sh up              # APIs, firewall rule and VM
-./psc-browser-tunnel.sh test-firewall   # can IAP reach the VM, and the VM the endpoint?
-./psc-browser-tunnel.sh check           # DNS and HTTPS from the VM
-./psc-browser-tunnel.sh tunnel          # opens Chrome through the VM; Ctrl-C closes the tunnel
+./psc.sh setup
 ```
 
-1. `find-settings` needs nothing from you up front. It checks that gcloud, the OpenSSH client and Chrome are installed, offers `gcloud auth login` if no account is logged in, and searches the projects you can see for inbound PSC endpoints to Databricks. It then picks the subnet for the VM and the workspace URL from the `gcp.databricks.com` private zone. Where there's more than one endpoint, account, subnet or workspace, it shows a numbered list; press Enter for the first. It asks which project the VM goes in (Enter for the endpoint's project; give the service project with Shared VPC), shows the values, and writes `psc-browser-tunnel.env` when you say yes.
-   - If you know the project that holds the endpoint, name it to skip the search: `./psc-browser-tunnel.sh find-settings <project>`. `--project <vm-project>` sets the VM project, `--save` writes without asking, and `--auto` asks nothing.
-   - Run it again whenever something changes. It updates only the values it finds, keeps the rest of the file and its comments, and saves the old file as `psc-browser-tunnel.env.bak`.
-2. `test-iam` doesn't need the VM. If a role is missing, it prints the commands that grant just what's needed.
-3. A new VM takes about a minute to start SSH. `check` retries until it answers.
-4. Sign in to the workspace in the Chrome window that `tunnel` opens. Ctrl-C closes the tunnel.
-5. To confirm where the traffic goes, run `./psc-browser-tunnel.sh test-path` in a second terminal while the tunnel is open.
+`setup` runs the steps in order, with the same commands and questions as `psc.cmd setup` on Windows, and stops at the first problem, saying what to fix:
 
-Next time, run only `tunnel`. When you no longer need the VM, run `./psc-browser-tunnel.sh down`. `DRY_RUN=1` makes `up` and `down` print their changes instead of making them. On Windows, see [Windows computers](#windows-computers).
+1. **Settings** (`find-settings`). It checks that gcloud, the OpenSSH client and Chrome are installed, offers `gcloud auth login` if no account is logged in, and searches the projects you can see for inbound PSC endpoints to Databricks. It then picks the subnet for the VM and the workspace URL from the `gcp.databricks.com` private zone. Where there's more than one endpoint, account, subnet or workspace, it shows a numbered list; press Enter for the first. It asks which project the VM goes in (Enter for the endpoint's project; give the service project with Shared VPC), shows the values, and writes `psc-browser-tunnel.env` when you say yes. To skip the search, name the project: `./psc.sh setup <project>`.
+2. **Roles** (`test-iam`). If a role is missing, it prints the commands that grant just what's needed, and setup stops until someone grants them.
+3. **The VM** (`up`), after asking. If it already exists, setup leaves it as it is.
+4. **Checks** (`test-firewall`, then `check`, which waits for a new VM to start SSH and publish its host keys).
+5. **Convenience**. It asks whether to stop the VM whenever you close the tunnel (`AUTO_STOP`; see below) and whether to add a shortcut, then opens the tunnel.
+
+Sign in to the workspace in the Chrome window that opens.
+
+### Every day on macOS and Linux
+
+Double-click the shortcut, or run `./psc.sh`. On macOS, the shortcut is `Databricks via <VM_NAME>.command` on the Desktop, which opens Terminal, plus an app of the same name in `~/Applications` that Spotlight can find. On Linux, it's a `.desktop` entry in the applications menu and on the Desktop. The proxy opens in about 2 to 3 seconds when the VM is running, or about 40 to 50 seconds when it has to start the VM first (macOS test), and Chrome then opens on the workspace. Then:
+
+- On macOS, closing the window leaves Chrome running, so quit the tunnel's Chrome (Cmd-Q) to close the tunnel. On Linux, Chrome normally exits when its last window closes, and that closes the tunnel (not tested on Linux). Ctrl-C in the terminal and `./psc.sh stop` from another one also close the tunnel.
+- If the connection drops, the tunnel reconnects by itself (tested by ending its `ssh`; a real sleep or network change wasn't tested on macOS).
+- Running it again while the tunnel is open just opens another Chrome window.
+
+With `AUTO_STOP=1`, the tunnel stops the VM when it closes and starts it again the next time (costs as on Windows, below); `./psc.sh start --keep-vm` leaves it running this once.
+
+| Command | What it does |
+|---|---|
+| `./psc.sh setup` | The first run, above. Safe to run again: it keeps what's already there. |
+| `./psc.sh` or `./psc.sh start` | Opens the tunnel and Chrome (setup, when there are no settings yet). `--no-browser` opens only the proxy; `--keep-vm` leaves the VM running when `AUTO_STOP=1`. |
+| `./psc.sh stop` | Closes the tunnel that's open in another terminal. |
+| `./psc.sh status` | The settings file, the workspace, whether the VM is running, and whether the tunnel and its Chrome are open. |
+| `./psc.sh check` | The firewall, roles and workspace checks. |
+| `./psc.sh path` | While the tunnel is open: where the traffic goes (`test-path`). |
+| `./psc.sh shortcut` | Adds the shortcut. |
+| `./psc.sh settings` | Finds the settings again, for example after the endpoint moves. It changes only the values it finds and keeps the old file as `psc-browser-tunnel.env.bak`. |
+| `./psc.sh remove` | Deletes the VM and the firewall rule (`down`). `--yes` skips the prompts; `--remove-key` also takes your key off OS Login. |
+
+The steps also run one at a time as `./psc-browser-tunnel.sh <command>` (see [Commands](#commands)). `DRY_RUN=1` makes `up` and `down` print their changes instead of making them. On Windows, see [Windows computers](#windows-computers).
 
 ## Commands
 
@@ -110,9 +129,10 @@ Each command matches a Windows script; [What each script does](#what-each-script
 | `test-firewall` | `2-Test-Firewall.ps1` | Says whether tcp:22 from IAP's range, and tcp:443 to each PSC endpoint to Databricks on the VPC, is allowed, and by which rule or policy. It also evaluates regional system firewall policies, which Google applies right after hierarchical ones, and shows rules that match on network context as `unknown`; `2-Test-Firewall.ps1` doesn't do either yet. | Nothing |
 | `test-iam [--commands up,check,...] [--member group:...] [--terraform]` | `3-Test-Iam.ps1` | Which permissions each command needs that your account lacks, and the grants that fix them | Nothing |
 | `check` | `4-Test-Workspace.ps1` | Runs on the VM: resolves the workspace URL, the `dp-` URL, `<workspace-region>.psc-auth.gcp.databricks.com`, `<workspace-region>.psc.gcp.databricks.com`, and `accounts.gcp.databricks.com`, then calls the workspace over HTTPS. Retries while a new VM is still starting. | Your OS Login profile |
-| `tunnel [--no-browser]` | `5-Start-Tunnel.ps1` | Opens the SOCKS5 proxy on `127.0.0.1:1080` through IAP and starts Chrome with its own profile, so your usual Chrome profile and its proxy settings stay as they are. `--no-browser` opens only the proxy. | Your OS Login profile |
+| `tunnel [--no-browser] [--keep-vm]` | `5-Start-Tunnel.ps1` | Opens the SOCKS5 proxy on `127.0.0.1:1080` through IAP and starts Chrome with its own profile, so your usual Chrome profile and its proxy settings stay as they are. Starts the VM if it's stopped (with `AUTO_STOP=1`, stops it again on close), reconnects when the connection drops, and closes when the tunnel's Chrome quits. Started while a tunnel is open, it opens another Chrome window. `--no-browser` opens only the proxy. | Your OS Login profile; starts and stops the VM |
 | `test-path` | `6-Test-TrafficPath.ps1` | While the tunnel is open: where the browser's workspace traffic goes, on this computer and on the VM | Your OS Login profile |
 | `down [--yes] [--remove-key]` | `7-Remove-JumpVm.ps1` | Deletes the VM, then the firewall rule unless another VM in the project carries its tag, and the VM's known hosts file. `--yes` skips gcloud's prompts; `--remove-key` takes your key off OS Login. | Google Cloud |
+| `setup [project]`, `stop`, `status`, `check-all`, `shortcut` | `psc.cmd` | What `./psc.sh setup`, `stop`, `status`, `check` and `shortcut` run | As described in [Every day on macOS and Linux](#every-day-on-macos-and-linux) |
 | `rdp` | | Forwards `localhost:3389` to the VM's port 3389 through IAP | Nothing |
 
 ## Settings
@@ -142,7 +162,7 @@ Set these in `psc-browser-tunnel.env` (next to the script) or as environment var
 | `SSH_KEY` | | `~/.ssh/psc_jump` (`~\.ssh\psc_jump` on Windows) | SSH key for OS Login, created if it's missing |
 | `OS_LOGIN_KEY_TTL` | | `1d` | How long the key stays in your OS Login profile. Empty means no expiry in the bash script; the Windows scripts use `1d` when it's empty. |
 | `DRY_RUN` | | `0` | `1` makes `up` and `down` (and `1-New-JumpVm.ps1` and `7-Remove-JumpVm.ps1`) print their changes instead of making them |
-| `AUTO_STOP` | | `0` | Windows scripts only: `1` stops the VM when the tunnel closes and starts it again the next time |
+| `AUTO_STOP` | | `0` | `1` stops the VM when the tunnel closes and starts it again the next time |
 
 ### Finding the values
 
@@ -198,7 +218,7 @@ If your computer can already reach the endpoint another way, such as a VPN or In
 
 ## SSH keys and host keys
 
-The bash script and the Windows scripts use an SSH key of their own (`SSH_KEY`, created if it's missing) and add it to your OS Login profile for `OS_LOGIN_KEY_TTL` (one day by default). The bash script adds it on each run; the Windows scripts add it again only when it has less than an hour left, or when a connection fails. Their OS Login calls name `PROJECT`, so they work when gcloud's default project is in another organization. `ssh` checks the VM's host key against the keys the VM publishes as guest attributes; the Windows scripts wait for a VM that has just been created to publish them. A VM created without `enable-guest-attributes` publishes none, and `ssh` then trusts the first key it sees. Each VM gets its own known hosts file in `~/.psc-browser-tunnel`, so a VM that's deleted and created again doesn't trip a host-key warning; `down` and `7-Remove-JumpVm.ps1` delete it. The Windows tunnel reuses that file and fetches the keys again when a connection fails.
+The bash script and the Windows scripts use an SSH key of their own (`SSH_KEY`, created if it's missing) and add it to your OS Login profile for `OS_LOGIN_KEY_TTL` (one day by default). Both renew it only when it has less than an hour left, and the tunnel also when a connection fails. Adding a key that's already in the profile leaves its expiry as it was (tested), so the bash script renews it with `gcloud compute os-login ssh-keys update --ttl`; the Windows scripts add it again. Their OS Login calls name `PROJECT`, so they work when gcloud's default project is in another organization. `ssh` checks the VM's host key against the keys the VM publishes as guest attributes; both wait for a VM that has just been created to publish them. A VM created without `enable-guest-attributes` publishes none, and `ssh` then trusts the first key it sees. Each VM gets its own known hosts file in `~/.psc-browser-tunnel`, so a VM that's deleted and created again doesn't trip a host-key warning; `down` and `7-Remove-JumpVm.ps1` delete it. The tunnel reuses that file and fetches the keys again when a connection fails.
 
 Each command opens its own IAP tunnel on a free local port, so the checks can run while the tunnel is open. In the Windows test, a check's SSH session sometimes stayed open on the VM for about ten minutes after the check ended, until IAP closed it; that's harmless.
 
@@ -317,16 +337,17 @@ For a Windows Server jump VM instead, set `IMAGE_PROJECT=windows-cloud`, `IMAGE_
 | The workspace rejects the request | The endpoint isn't registered in the Databricks account, or the private access settings or context-based ingress don't allow it |
 | The IAP tunnel never opens, but other `gcloud` commands work | A proxy or firewall blocks the WebSocket to `tunnel.cloudproxy.app`, or inspects its TLS; allow that host on port 443 |
 | Chrome opens without the proxy | A Chrome window with the same profile was already open; close it and run `tunnel` again |
-| `port 1080 is already in use` | Another tunnel is open; close it or set `SOCKS_PORT` |
 | `Host key verification failed` | The VM publishes no host keys and was created again; `down` or `7-Remove-JumpVm.ps1` deletes its known hosts file, or delete `~/.psc-browser-tunnel/known_hosts-<VM_NAME>` |
-| `does not have permission to access users instance` when adding the key to OS Login | gcloud sent another project with the call; the bash script names `PROJECT`. By hand, add `--project <PROJECT>` to `gcloud compute os-login` commands; for the Windows scripts, set gcloud's default project |
+| `does not have permission to access users instance` when adding the key to OS Login | gcloud sent another project with the call. The scripts name `PROJECT`; by hand, add `--project <PROJECT>` to `gcloud compute os-login` commands |
 | `Request is prohibited by organization's policy`, with a `vpcServiceControlsUniqueIdentifier` | The project is inside a VPC Service Controls perimeter that doesn't allow this request from your computer. An ingress rule that allows your identity to call the APIs these commands use, such as `compute.googleapis.com` and `iaptunnel.googleapis.com` (IAP for TCP), lets it through |
 | `... cannot be loaded because running scripts is disabled on this system` | PowerShell's execution policy; see [Windows computers](#windows-computers) |
 | `Nothing listens on 127.0.0.1:1080` (`test-path`, `6-Test-TrafficPath.ps1`) | Start `tunnel` or `5-Start-Tunnel.ps1` first, in another terminal or window |
 | `find-settings` or `0-Find-Settings.ps1` finds no endpoint or no zone | The endpoint is in a project your account can't list, or the `gcp.databricks.com` zone is in another project; name the project (`find-settings <project>`, `0-Find-Settings.ps1 <project>`), or fill in the settings by hand |
 | `Missing from ...` or `No settings file at ...` | Run `./psc-browser-tunnel.sh find-settings` or `.\windows\0-Find-Settings.ps1` |
 | `find-settings` or `0-Find-Settings.ps1` calls your inbound endpoint a back end | Its network also has an endpoint to the relay (`ngrok`) attachment; fill in the settings by hand |
-| `Port 1080 is in use by another program` (Windows) | Set `SOCKS_PORT` to a free port in the settings file |
+| `Port 1080 is in use by another program` | Set `SOCKS_PORT` to a free port in the settings file |
+| Closing the tunnel's Chrome window doesn't close the tunnel (macOS) | macOS keeps Chrome running without windows; quit it with Cmd-Q, or run `./psc.sh stop` |
+| The Linux desktop shortcut doesn't start | Some desktops ask you to allow launching a `.desktop` file first (right-click it, then Allow Launching) |
 | The PowerShell window closes at once when you double-click `psc.cmd` or the shortcut | It stays open when something fails, so this means it succeeded; if Chrome didn't open, run `.\psc.cmd status` |
 | `gcloud compute ssh --troubleshoot` | gcloud's checks for IAP, permissions, and the VM. It can create a Connectivity Test in the project. |
 

@@ -50,7 +50,7 @@ Tested on 2026-12-14 from Windows 11 (Windows PowerShell 5.1, OpenSSH for Window
 | `7-Remove-JumpVm.ps1` with `DRY_RUN=1` | Printed the deletes. The first run deleted the VM's known hosts file anyway; fixed, and the fix checked. |
 | `7-Remove-JumpVm.ps1 -Yes -RemoveKey` | Deleted the VM and the firewall rule (no other VM carried its tag), removed the VM's known hosts file, and took the key off OS Login. Afterwards the project listed neither, the OS Login profile no longer had the key, and the macOS test's VM and rule were still there. |
 
-## macOS, second run (current version)
+## macOS, second run (version of commit 3002a40)
 
 Same workspace and transit VPC, Python 3.14 as gcloud's Python. A new VM and firewall rule; the earlier ones had been deleted. This computer's local network has a site-to-site VPN to the transit VPC, its other traffic went through a VPN client, and its gcloud default project belongs to another organization.
 
@@ -90,6 +90,25 @@ Tested on 2026-12-14 with a fresh test VM and firewall rule of their own, remove
 | Matching the bash script's later fixes | The OS Login calls now name `PROJECT`: adding a temporary key with `-Force`, reading the POSIX user, and removing the key all passed. `0-Find-Settings.ps1` on the dev project still listed the back-end pair as back end and the front-end endpoint as inbound, now going by the attachment's name, so `regional-plproxy-...` endpoints are kept out. |
 | `7-Remove-JumpVm.ps1 -Yes -RemoveKey` through `psc.cmd remove` | Deleted the VM and the rule and took the key off OS Login. It left the record that the key had been added, so the next run would have skipped adding it and needed a retry; it now deletes that record too. |
 
+## macOS: `psc.sh` and the daily-use changes
+
+Tested on 2026-12-14 against the same workspace and transit VPC, with a new VM, firewall rule and settings file, all removed afterwards with `./psc.sh remove --yes --remove-key`.
+
+| Step | Result |
+|---|---|
+| `psc.sh help`, an unknown command, `status`, `stop`, `start` with no VM | Help printed; the unknown command exited 1. `status` showed the settings, that the VM didn't exist, and no tunnel. `stop` said no tunnel was open. `start` stopped with `VM psc-jump-vm doesn't exist ... Create it with ./psc.sh setup` and left no IAP process. The first `status` stopped early with exit 141: `awk` quit at its first match and `ps` got SIGPIPE under `pipefail`; fixed. |
+| `psc.sh setup <project>` in a pseudo-terminal, answering every prompt | 70 seconds end to end, by the test harness's timestamps. Found the settings and wrote them, created the firewall rule and the VM, passed the firewall check, and `check` waited about 24 seconds for the new VM's host keys, then checked them strictly. Wrote `AUTO_STOP=1`, and created the Desktop `.command` and the app in `~/Applications`. `test-iam` was a stand-in in this run (it prints a line and passes); see [Not tested](#not-tested). |
+| Opening with the VM running | From launch to an open proxy, three rounds each: 5.0 to 5.5 seconds with the previous `psc-browser-tunnel.sh`, 2.1 to 2.6 seconds after. The workspace answered 303 through the proxy each time. Timing the previous version showed that a settings file whose last line is a key the script doesn't know made it exit with no message; fixed. |
+| Starting again while the tunnel is open | Said the tunnel was already open, in 0.4 seconds, and opened nothing else (`--no-browser`). |
+| A dropped connection | Killed the tunnel's `ssh`. The script said the connection dropped and `Reconnected` 4.8 seconds later; the workspace answered 303 again. |
+| `psc.sh stop`, with `AUTO_STOP=1` | The tunnel closed through its stop file 3.8 seconds later, with no `ssh` or IAP process left and port 1080 free. The VM reached `TERMINATED` about 50 seconds after the stop. |
+| Opening from a stopped VM | 45.5 seconds, and 39 seconds in a second run, from launch to an open proxy. Twice, IAP couldn't reach port 22 while the VM started (two retry warnings), and the next attempt went through. With `--keep-vm`, the VM kept running after `stop`. |
+| Quitting the tunnel's Chrome (SIGTERM to its main process) | The first run didn't notice: the check that looks for the tunnel's Chrome matched its own `awk` process, whose arguments held the profile path; fixed. Then the tunnel closed 5.1 seconds after Chrome quit, and the VM stopped (`AUTO_STOP=1`). Closing the window alone leaves Chrome running on macOS, so it doesn't close the tunnel there. |
+| The shortcut | `psc.sh shortcut` wrote the Desktop `.command` and the app. Opening the app started Terminal on the `.command`, which started the stopped VM and opened the proxy in 48 seconds; Chrome opened, and the workspace answered 303 through the proxy. `status` showed the tunnel and its Chrome; `stop` closed it. |
+| `psc.sh remove --yes --remove-key` | Deleted the VM and the rule, removed the known hosts file, took the key off OS Login, and deleted the record of the key. |
+| Renewing the OS Login key | With a throwaway key: added with `--ttl=10m`, then added again with `--ttl=1d`, its expiry stayed 10 minutes out; `ssh-keys update --ttl=2d` moved it. The script now renews a key that's already in the profile with `update`. Through `check`: added the key with no record of it, skipped the calls while the record was valid, and renewed the key once the record was deleted; the expiry moved forward. |
+| After the claim review, with stand-ins for gcloud and `uname` | A VM reported as `STOPPING` (as right after an `AUTO_STOP` close) was waited for, then started once `TERMINATED`; before the fix, the tunnel waited for `RUNNING`, which never comes. The Linux `.desktop` entry, written from a folder whose name has a space, quotes both paths in `Exec`. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -99,6 +118,9 @@ Tested on 2026-12-14 with a fresh test VM and firewall rule of their own, remove
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
 - Double-clicking `psc.cmd` and the shortcut (their command lines were run from PowerShell instead), and Ctrl-C in the tunnel's window
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
+- `psc.sh setup` with the real `test-iam` (a stand-in was used), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
+- On macOS: Cmd-Q and closing the window (the test sent SIGTERM), closing the Terminal window during a tunnel, and reopening right after an `AUTO_STOP` close against a real VM
+- On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs

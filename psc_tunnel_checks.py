@@ -16,6 +16,8 @@ list fails (for example inside a VPC Service Controls perimeter).
   psc_tunnel_checks.py test-path-local
   psc_tunnel_checks.py free-port
   psc_tunnel_checks.py oslogin-user          (reads describe-profile JSON on stdin)
+  psc_tunnel_checks.py write-settings KEY=value ...
+  psc_tunnel_checks.py ttl-seconds 1d
 """
 
 import datetime
@@ -110,6 +112,63 @@ def in_cidr(ip, cidr):
         return False
 
 
+def write_settings(values, header=''):
+    """Sets KEY=value lines in the settings file. Other lines, comments and line endings stay;
+    a commented-out "# KEY=" line is used for a key that isn't set; the old file is kept as .bak.
+    A new file gets the template's optional settings, commented out (as Write-SettingsFile)."""
+    import shutil
+    target = S.get('CONFIG') or 'psc-browser-tunnel.env'
+    if os.path.exists(target):
+        raw = open(target, newline='').read()
+        nl = '\r\n' if '\r\n' in raw else '\n'
+        shutil.copyfile(target, f'{target}.bak')
+        lines = raw.splitlines()
+        for k, v in values.items():
+            at = next((i for i, l in enumerate(lines) if re.match(rf'^\s*{k}=', l)), -1)
+            if at < 0:
+                at = next((i for i, l in enumerate(lines) if re.match(rf'^\s*#\s*{k}=', l)), -1)
+            m = re.search(r'\S(\s+#.*)$', lines[at]) if at >= 0 else None
+            comment = m.group(1) if m else ''
+            if at >= 0:
+                lines[at] = f'{k}={v}{comment}'
+            else:
+                lines.append(f'{k}={v}')
+        with open(target, 'w', newline='') as f:
+            f.write(nl.join(lines) + nl)
+        ok(f'Updated {target} (the old file is {target}.bak)')
+    else:
+        lines = ([header] if header else []) + [f'{k}={v}' for k, v in values.items()]
+        example = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'psc-browser-tunnel.env.example')
+        if os.path.exists(example):
+            tmpl = open(example).read().splitlines()
+            if '# Optional' in tmpl:
+                keys = '|'.join(values)
+                lines += [''] + [l for l in tmpl[tmpl.index('# Optional'):] if not re.match(rf'^#\s*({keys})=', l)]
+        with open(target, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        ok(f'Wrote {target}')
+
+
+def write_settings_cmd(argv):
+    values = {}
+    for a in argv:
+        k, _, v = a.partition('=')
+        if not re.match(r'^[A-Z_][A-Z0-9_]*$', k):
+            die(f'not KEY=value: {a}')
+        values[k] = v
+    write_settings(values)
+
+
+def ttl_seconds(argv):
+    """gcloud durations such as 1d, 12h, 1h30m, in seconds; empty when it can't tell."""
+    t = (argv[0] if argv else '').lower()
+    parts = re.findall(r'(\d+)([dhms])', t)
+    if not parts or re.sub(r'(\d+)([dhms])', '', t).strip():
+        print('')
+        return
+    print(sum(int(n) * {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[u] for n, u in parts))
+
+
 def find_settings(argv):
     """Step 0, as windows/0-Find-Settings.ps1: check this computer, pick the gcloud account,
     find the inbound endpoint (searching your projects when none is named), the subnet and
@@ -174,7 +233,10 @@ def find_settings(argv):
     else:
         bad('OpenSSH client (ssh, ssh-keygen) not found; install it with your package manager')
     if sys.platform == 'darwin':
-        has_chrome = subprocess.run(['open', '-Ra', 'Google Chrome'], capture_output=True).returncode == 0
+        has_chrome = any(os.path.isdir(os.path.join(d, 'Google Chrome.app'))
+                         for d in ('/Applications', os.path.expanduser('~/Applications'))) or bool(
+            subprocess.run(['mdfind', "kMDItemCFBundleIdentifier == 'com.google.Chrome'"],
+                           capture_output=True, text=True).stdout.strip())
     else:
         has_chrome = bool(which('google-chrome') or which('chromium'))
     if has_chrome:
@@ -348,12 +410,7 @@ def find_settings(argv):
 
     # --- Settings file
     target = S.get('CONFIG') or 'psc-browser-tunnel.env'
-    existing = []
-    nl = '\n'
-    if os.path.exists(target):
-        raw = open(target, newline='').read()
-        nl = '\r\n' if '\r\n' in raw else '\n'
-        existing = raw.splitlines()
+    existing = open(target).read().splitlines() if os.path.exists(target) else []
     file_values = {}
     for line in existing:
         m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
@@ -388,37 +445,7 @@ def find_settings(argv):
     if not (save or yes(f'Write them to {target}?')):
         step('Not written. Run again with --save, or copy the values into the file.'); return
 
-    if existing:
-        # Change only these keys, keep everything else, including inline comments.
-        import shutil
-        shutil.copyfile(target, f'{target}.bak')
-        lines = list(existing)
-        for k, v in new.items():
-            at = next((i for i, l in enumerate(lines) if re.match(rf'^\s*{k}=', l)), -1)
-            if at < 0:
-                at = next((i for i, l in enumerate(lines) if re.match(rf'^\s*#\s*{k}=', l)), -1)
-            m = re.search(r'\S(\s+#.*)$', lines[at]) if at >= 0 else None
-            comment = m.group(1) if m else ''
-            if at >= 0:
-                lines[at] = f'{k}={v}{comment}'
-            else:
-                lines.append(f'{k}={v}')
-        with open(target, 'w', newline='') as f:
-            f.write(nl.join(lines) + nl)
-        ok(f'Updated {target} (the old file is {target}.bak)')
-    else:
-        # A new file: these values, then the optional settings from the template, commented out.
-        lines = [f'# Written by psc-browser-tunnel.sh find-settings on {datetime.date.today().isoformat()}.']
-        lines += [f'{k}={v}' for k, v in new.items()]
-        example = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'psc-browser-tunnel.env.example')
-        if os.path.exists(example):
-            tmpl = open(example).read().splitlines()
-            if '# Optional' in tmpl:
-                keys = '|'.join(new)
-                lines += [''] + [l for l in tmpl[tmpl.index('# Optional'):] if not re.match(rf'^#\s*({keys})=', l)]
-        with open(target, 'w') as f:
-            f.write('\n'.join(lines) + '\n')
-        ok(f'Wrote {target}')
+    write_settings(new, f'# Written by psc-browser-tunnel.sh find-settings on {datetime.date.today().isoformat()}.')
     step(nxt)
 
 
@@ -948,7 +975,7 @@ def is_loopback(ip):
 
 def processes():
     """pid -> command line, for every process this user can see (ps on macOS and Linux)."""
-    out = subprocess.run(['ps', '-A', '-o', 'pid=', '-o', 'args='], capture_output=True, text=True).stdout
+    out = subprocess.run(['ps', '-A', '-ww', '-o', 'pid=', '-o', 'args='], capture_output=True, text=True).stdout
     procs = {}
     for line in out.splitlines():
         line = line.strip()
@@ -1092,10 +1119,19 @@ def free_port(argv):
 
 
 def oslogin_user(argv):
+    """From describe-profile JSON on stdin: the POSIX user name, and with a public key file
+    as the argument, a tab and 'present' or 'absent' for that key."""
     d = json.load(sys.stdin)
     accts = d.get('posixAccounts') or []
     primary = [a for a in accts if a.get('primary')] or accts
-    print(primary[0]['username'] if primary else '')
+    user = primary[0]['username'] if primary else ''
+    if not argv:
+        print(user)
+        return
+    parts = open(argv[0]).read().split()
+    key = parts[1] if len(parts) > 1 else ''
+    present = any(key and key in (v.get('key') or '') for v in (d.get('sshPublicKeys') or {}).values())
+    print(f"{user}\t{'present' if present else 'absent'}")
 
 
 def main():
@@ -1104,7 +1140,8 @@ def main():
         sys.exit(2)
     cmd, argv = sys.argv[1], sys.argv[2:]
     handlers = {'find-settings': find_settings, 'test-firewall': test_firewall, 'test-iam': test_iam,
-                'test-path-local': test_path_local, 'free-port': free_port, 'oslogin-user': oslogin_user}
+                'test-path-local': test_path_local, 'free-port': free_port, 'oslogin-user': oslogin_user,
+                'write-settings': write_settings_cmd, 'ttl-seconds': ttl_seconds}
     if cmd not in handlers:
         print(__doc__)
         sys.exit(2)
