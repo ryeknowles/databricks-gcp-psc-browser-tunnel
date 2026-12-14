@@ -358,3 +358,7 @@ For a Windows Server jump VM instead, set `IMAGE_PROJECT=windows-cloud`, `IMAGE_
 - Chromium: [Configuring a SOCKS proxy server in Chrome](https://www.chromium.org/developers/design-documents/network-stack/socks-proxy/)
 
 Test results: [TESTING.md](TESTING.md).
+
+## License
+
+MIT; see [LICENSE](LICENSE).
