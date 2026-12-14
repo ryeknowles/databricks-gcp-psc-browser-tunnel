@@ -25,21 +25,26 @@ Tested on 2026-12-14 from macOS (bash 3.2, Google Cloud SDK 595.0.0, Chrome 158)
 | Manual path (`gcloud compute start-iap-tunnel` to port 22, then `ssh -D` as the OS Login user) | The workspace returned 303 to `accounts.gcp.databricks.com`, the same as `tunnel` |
 | PAC routing (headless Chrome, against a closed proxy port before the VM existed) | The workspace URL, the `dp-` URL, and a `psc-auth` name failed at the proxy (`ERR_PROXY_CONNECTION_FAILED`), and `accounts.gcp.databricks.com` loaded directly. A made-up host sent to SOCKS5 also failed at the proxy instead of at DNS, so Chrome didn't resolve it locally. |
 
-## Windows steps
+## Windows scripts
 
-Tested on 2026-12-14 on Windows 11 (Windows PowerShell 5.1, OpenSSH for Windows 9.5p2, Google Cloud SDK 593.0.0, Chrome 158), without a jump VM. Each code block was taken from the README as GitHub's copy button gives it.
+Tested on 2026-12-14 from Windows 11 (Windows PowerShell 5.1, OpenSSH for Windows 9.5p2, Google Cloud SDK 593.0.0, Chrome 158), against the same workspace and transit VPC as above. The scripts created their own VM and firewall rule, with a different name and network tag from the macOS test's, so that test's VM and rule weren't touched. The settings file had a value with an inline comment, and an SSH key and Chrome profile in folders whose names have spaces.
 
 | Step | Result |
 |---|---|
-| 2, without a `.ssh` folder | The original `ssh-keygen -f "$HOME\.ssh\psc_jump"` failed with `No such file or directory`. With `New-Item -ItemType Directory -Force` first, it created the key pair. |
-| 4, user name | `posixAccounts[0].username` and the `primary` lookup through `ConvertFrom-Json` both returned the OS Login user name. `describe-profile` doesn't accept `--filter`. `ssh -G` with step 4's arguments showed the user, port 2222, and `dynamicforward [127.0.0.1]:1080`. |
-| 5, PAC routing | Chrome (headless, otherwise the same arguments, a profile path with spaces), with a local SOCKS5 listener on port 1080 that logs each request. The workspace URL, the `dp-` URL, and `us-central1.psc-auth.gcp.databricks.com` arrived as domain names (address type 3), so Chrome didn't resolve them locally. `accounts.gcp.databricks.com` and `www.google.com` loaded directly and never reached the listener. |
-| 5, `Start-Process chrome` | Found Chrome through its App Paths registration and passed the quoted `--user-data-dir` intact |
-| `gcloud` in PowerShell | Runs `gcloud.ps1`, which works only when the execution policy allows scripts; `gcloud.cmd` doesn't need that |
+| `1-New-JumpVm.ps1` with `DRY_RUN=1` | Printed the firewall rule and VM commands, created nothing, and listed the endpoint (`ACCEPTED`) |
+| `3-Test-Iam.ps1` | Every permission present (the test account has broad roles, so a missing permission wasn't seen). The subnet check and the same-domain check for `roles/compute.osLoginExternalUser` worked. |
+| `1-New-JumpVm.ps1` | APIs already on, so none were enabled. Created the firewall rule and the VM with no external IP, with `enable-oslogin` and `enable-guest-attributes`. |
+| `2-Test-Firewall.ps1` | VM running, tag present, no firewall policies on the VPC. tcp:22 and tcp:3389 from IAP allowed by the new rule; tcp:443 to the endpoint allowed by the implied egress rule. Hierarchical and network firewall policies, deny rules, partial ranges, tags, ports, and the enforcement order were checked separately against 16 made-up rule sets, all with the expected result. |
+| `4-Test-Workspace.ps1` | Right after `1-New-JumpVm.ps1` finished, with no retry needed. Three host keys from guest attributes, checked strictly. The workspace URL, the `dp-` URL, and `us-central1.psc-auth.gcp.databricks.com` resolved to the endpoint IP; `us-central1.psc` and `accounts` didn't resolve. HTTPS returned 303 from the endpoint IP. |
+| `5-Start-Tunnel.ps1`, split mode | Proxy open and Chrome started with the PAC file and its own profile. Through the proxy (`curl --socks5-hostname`): the workspace returned 303 to unified login on `accounts.gcp.databricks.com`, `dp-` 302, `psc-auth` 303, and `accounts.gcp.databricks.com` failed because the VM can't resolve it. A headless Chrome with the same PAC file ended on the identity provider's sign-in page; while it loaded, the VM's HTTPS connections held by `sshd` all went to the endpoint IP. |
+| `all` mode Chrome arguments | Headless Chrome with the arguments `5-Start-Tunnel.ps1` builds for `MODE=all`: the redirect to `accounts.gcp.databricks.com` failed with `ERR_SOCKS_CONNECTION_FAILED`, as on macOS |
+| PAC routing, without a VM | A local SOCKS5 listener that logs each request: the workspace URL, the `dp-` URL, and the `psc-auth` name arrived as domain names (address type 3), so Chrome on Windows doesn't resolve them locally. `accounts.gcp.databricks.com` and `www.google.com` loaded directly. |
+| `6-Remove-JumpVm.ps1` with `DRY_RUN=1` | Printed the deletes. The first run deleted the VM's known hosts file anyway; fixed, and the fix checked. |
 
 ## Not tested
 
-- Windows steps 3 and 4 (`gcloud compute start-iap-tunnel` and `ssh -D`) against a VM; on macOS they worked, see *Manual path* above
+- Sign-in in the Chrome window that `5-Start-Tunnel.ps1` opens on Windows (it was observed on macOS)
+- The Windows scripts with an account that lacks some permissions
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder
 - Context-based ingress private access policies, and an endpoint in a different region from the workspace

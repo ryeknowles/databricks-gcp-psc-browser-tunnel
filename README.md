@@ -29,7 +29,7 @@ Chrome hands the hostname to the SOCKS5 proxy without resolving it locally (test
 - A subnet for the VM in the transit VPC, in the endpoint's region.
 
 **Your computer**
-- macOS or Linux with bash, `nc`, and Google Chrome. For Windows, see [Windows computers](#windows-computers).
+- macOS or Linux with bash, `nc`, and Google Chrome. For Windows, use the PowerShell scripts in [Windows computers](#windows-computers).
 - The Google Cloud CLI, logged in: `gcloud auth login`.
 
 **Roles**
@@ -91,6 +91,9 @@ Set these in `psc-browser-tunnel.env` (next to the script) or as environment var
 | `MODE` | | `split` | Browser mode for `tunnel`: `split` or `all` |
 | `SOCKS_PORT`, `RDP_PORT` | | `1080`, `3389` | Local ports |
 | `CHROME_PROFILE_DIR` | | `~/.psc-browser-tunnel/chrome-<VM_NAME>` | Chrome profile that `tunnel` uses |
+| `SSH_KEY` | | `~\.ssh\psc_jump` | Windows scripts only: SSH key for OS Login, created if it's missing |
+| `OS_LOGIN_KEY_TTL` | | `1d` | Windows scripts only: how long the key stays in your OS Login profile; empty for no expiry |
+| `IAP_SSH_PORT` | | `2222` | Windows scripts only: local port for the IAP tunnel to the VM's port 22 |
 
 ## Browser modes and sign-in
 
@@ -135,53 +138,35 @@ A hierarchical firewall policy, or a network firewall policy that's evaluated be
 
 ## Windows computers
 
-The script needs bash, so on Windows run the steps by hand in PowerShell. The OpenSSH client is an optional feature of Windows 10 (version 1809 and later) and Windows 11; if `ssh` isn't found, add it ([Get started with OpenSSH for Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)).
+The `windows` folder has the same steps as separate PowerShell scripts, for Windows PowerShell 5.1 and later. They read the same settings file as the bash script, `psc-browser-tunnel.env` in the repository root (or the file in `$env:CONFIG`), and environment variables win over it. They need the Google Cloud CLI, Google Chrome, and the OpenSSH client, which is an optional feature of Windows 10 (version 1809 and later) and Windows 11; if `ssh` isn't found, add it ([Get started with OpenSSH for Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)).
 
-In PowerShell, `gcloud` runs `gcloud.ps1`. If PowerShell says that running scripts is disabled, type `gcloud.cmd` wherever these steps say `gcloud`.
+```powershell
+git clone https://github.com/ryeknowles/databricks-gcp-psc-browser-tunnel.git
+cd databricks-gcp-psc-browser-tunnel
+Copy-Item psc-browser-tunnel.env.example psc-browser-tunnel.env   # fill in your values
 
-Steps 2, 4 (the user name), and 5 were tested on Windows 11; steps 3 and 4 (the IAP tunnel to port 22 and `ssh -D`) were tested on macOS. See [TESTING.md](TESTING.md).
+.\windows\1-New-JumpVm.ps1       # APIs, firewall rule and VM
+.\windows\2-Test-Firewall.ps1    # firewall rules and policies that apply to the VM
+.\windows\3-Test-Iam.ps1         # your permissions for each script
+.\windows\4-Test-Workspace.ps1   # DNS and HTTPS checks from the VM
+.\windows\5-Start-Tunnel.ps1     # opens Chrome through the VM; Ctrl-C closes the tunnel
+.\windows\6-Remove-JumpVm.ps1    # deletes the VM and the firewall rule
+```
 
-1. Create the firewall rule and VM from Cloud Shell or a Linux or macOS computer with `./psc-browser-tunnel.sh up`, or with the commands that `DRY_RUN=1 ./psc-browser-tunnel.sh up` prints.
-2. Create an SSH key and add it to your OS Login profile. `ssh-keygen` doesn't create the `.ssh` folder, so the first line does:
+`$env:DRY_RUN = '1'` makes `1-New-JumpVm.ps1` and `6-Remove-JumpVm.ps1` print their changes instead of making them. If PowerShell says that running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or start each script with `powershell -ExecutionPolicy Bypass -File`. Scripts from a ZIP download are marked as coming from the internet; `Get-ChildItem .\windows | Unblock-File` clears that.
 
-   ```powershell
-   New-Item -ItemType Directory -Force "$HOME\.ssh" | Out-Null
-   ssh-keygen -t ed25519 -f "$HOME\.ssh\psc_jump"
-   gcloud compute os-login ssh-keys add --key-file="$HOME\.ssh\psc_jump.pub"
-   ```
+| Script | What it does | Changes |
+|---|---|---|
+| `1-New-JumpVm.ps1` | As `up`. Enables whichever of the Compute Engine, IAP, and OS Login APIs are off, creates the firewall rule and the VM, and lists the PSC endpoints. The VM also gets `enable-guest-attributes=TRUE`, so it publishes its SSH host keys. | Google Cloud |
+| `2-Test-Firewall.ps1` | Reads the rules and policies that apply to the VM's network interface: hierarchical firewall policies, then VPC firewall rules and network firewall policies in the VPC's enforcement order. Says whether tcp:22 from IAP's range, and tcp:443 to each inbound PSC endpoint, is allowed, and by which rule. Rules that match on FQDNs, address groups, regions, threat intelligence, or secure tags show as `unknown`. | Nothing |
+| `3-Test-Iam.ps1` | Asks Google Cloud (`testIamPermissions`) which permissions each script needs your account has, on the VM project, the network project, and the subnet, and names the role for any that's missing. It works before the VM exists. A role granted on a single VM doesn't show up. | Nothing |
+| `4-Test-Workspace.ps1` | As `check`, over an IAP tunnel to port 22 and `ssh` | Your OS Login profile |
+| `5-Start-Tunnel.ps1` | As `tunnel`: an IAP tunnel to port 22, `ssh -D`, and Chrome with its own profile. `-NoBrowser` opens only the proxy. | Your OS Login profile |
+| `6-Remove-JumpVm.ps1` | As `down`. Keeps the firewall rule while another VM in the project carries its tag. `-Yes` skips gcloud's prompts; `-RemoveKey` takes your key off OS Login. | Google Cloud |
 
-3. In one PowerShell window, forward a local port to the VM's SSH port through IAP and leave it running:
+Roles are the same as for the bash commands; `3-Test-Iam.ps1` checks them. `2-Test-Firewall.ps1` also needs `compute.instances.getEffectiveFirewalls`, which `roles/compute.instanceAdmin.v1` has.
 
-   ```powershell
-   gcloud compute start-iap-tunnel psc-jump-vm 22 --local-host-port=localhost:2222 --zone <ZONE> --project <PROJECT>
-   ```
-
-4. In a second window, get the user name of your primary OS Login POSIX account and start the SOCKS proxy, and leave it running:
-
-   ```powershell
-   $user = ((gcloud compute os-login describe-profile --format=json | ConvertFrom-Json).posixAccounts | Where-Object { $_.primary }).username
-   ssh -i "$HOME\.ssh\psc_jump" -p 2222 -N -D 127.0.0.1:1080 "$user@localhost"
-   ```
-
-   `ssh` keeps the VM's host key under `[localhost]:2222`. After the VM is deleted and created again, it refuses the new key with `REMOTE HOST IDENTIFICATION HAS CHANGED`; remove the old key with `ssh-keygen -R "[localhost]:2222"` and connect again.
-
-5. In a third window, start Chrome with split mode's proxy rules and its own profile, the same profile folder that `tunnel` uses:
-
-   ```powershell
-   $ws = "<workspace-id>.<n>.gcp.databricks.com"
-   $pac = @"
-   function FindProxyForURL(url, host) {
-     if (host == "$ws" || host == "dp-$ws" || shExpMatch(host, "*.psc-auth.gcp.databricks.com"))
-       return "SOCKS5 127.0.0.1:1080";
-     return "DIRECT";
-   }
-   "@
-   $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pac))
-   $profileDir = "$HOME\.psc-browser-tunnel\chrome-psc-jump-vm"
-   Start-Process chrome -ArgumentList "--user-data-dir=`"$profileDir`" --no-first-run --no-default-browser-check --proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,$b64 https://$ws/"
-   ```
-
-   `Start-Process chrome` finds Chrome whether it's installed for all users or only for you. Chrome takes the proxy rules when it starts that profile, so close any window that uses it before you run this step again.
+The scripts use an SSH key of their own (`SSH_KEY`, created if it's missing) and add it to your OS Login profile on each run, for `OS_LOGIN_KEY_TTL` (one day by default). `ssh` checks the VM's host key against the keys the VM publishes as guest attributes. A VM created without `enable-guest-attributes`, for example by `psc-browser-tunnel.sh up`, publishes none, and `ssh` then trusts the first key it sees. Each VM gets its own known hosts file in `~\.psc-browser-tunnel`, so a VM that's deleted and created again doesn't trip a host-key warning.
 
 ## Remote desktop
 
@@ -202,8 +187,8 @@ For a Windows Server jump VM instead, set `IMAGE_PROJECT=windows-cloud`, `IMAGE_
 | The workspace rejects the request | The endpoint isn't registered in the Databricks account, or the private access settings or context-based ingress don't allow it |
 | Chrome opens without the proxy | A Chrome window with the same profile was already open; close it and run `tunnel` again |
 | `port 1080 is already in use` | Another tunnel is open; close it or set `SOCKS_PORT` |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED` (Windows steps) | The VM was created again and has a new host key; run `ssh-keygen -R "[localhost]:2222"` |
-| `gcloud.ps1 cannot be loaded because running scripts is disabled` | PowerShell's execution policy blocks `gcloud.ps1`; type `gcloud.cmd` instead |
+| `Host key verification failed` (Windows scripts) | The VM publishes no host keys and was created again; `6-Remove-JumpVm.ps1` deletes its known hosts file, or delete `~\.psc-browser-tunnel\known_hosts-<VM_NAME>` |
+| `... cannot be loaded because running scripts is disabled on this system` | PowerShell's execution policy; see [Windows computers](#windows-computers) |
 | `gcloud compute ssh --troubleshoot` | gcloud's checks for IAP, permissions, and the VM. It can create a Connectivity Test in the project. |
 
 ## References
