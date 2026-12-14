@@ -1,46 +1,149 @@
-# Step 0: find the settings from the project that holds the inbound PSC endpoint. Reads the
-# endpoints to Databricks, the subnets, and the gcp.databricks.com private zone, and prints
-# a settings file. Changes nothing in Google Cloud.
+# Step 0: set up psc-browser-tunnel.env. Checks this computer for gcloud, ssh and Chrome,
+# picks the gcloud account, finds the inbound PSC endpoint to Databricks (searching your
+# projects when you don't name one), the subnet for the VM and the workspace URL, asks when
+# there's more than one, and writes the settings file. An existing file is updated in place:
+# only the values found here change, and the old file is kept as .bak. Changes nothing in
+# Google Cloud.
 #
-#   .\windows\0-Find-Settings.ps1 -NetworkProject my-transit-project
-#   .\windows\0-Find-Settings.ps1 -NetworkProject my-host-project -Project my-service-project -Save
+#   .\windows\0-Find-Settings.ps1                         # search your projects, ask, and write
+#   .\windows\0-Find-Settings.ps1 my-transit-project      # the project that holds the endpoint
+#   .\windows\0-Find-Settings.ps1 my-host-project -Project my-service-project
+#   .\windows\0-Find-Settings.ps1 my-transit-project -Auto -Save   # no questions: first choices
 #
 # -NetworkProject  the project that owns the transit VPC and the endpoint (the Shared VPC host, if any)
-# -Project         the project for the jump VM; defaults to -NetworkProject
-# -Save            writes psc-browser-tunnel.env in the repository root, unless it exists
+# -Project         the project for the jump VM; asked, with -NetworkProject as the default
+# -Save            write the file without asking
+# -Auto            ask nothing: take the first choice each time, and write only with -Save
 
 param(
-  [Parameter(Mandatory = $true)][string]$NetworkProject,
+  [Parameter(Position = 0)][string]$NetworkProject,
   [string]$Project,
-  [switch]$Save
+  [switch]$Save,
+  [switch]$Auto
 )
 
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
-if (-not $Project) { $Project = $NetworkProject }
-Show-Account | Out-Null
+$interactive = -not $Auto -and [Environment]::UserInteractive -and
+  -not (@([Environment]::GetCommandLineArgs()) -match '^-NonI')
 
-Write-Step "PSC endpoints to Databricks service attachments in $NetworkProject"
-$eps = @(Get-GcloudJson compute forwarding-rules list --project $NetworkProject '--filter=target~serviceAttachments') | Where-Object { $_ }
-if (-not $eps) { throw "No PSC endpoints to service attachments in $NetworkProject (or no compute.forwardingRules.list there)" }
-$rows = foreach ($e in $eps) {
-  # Databricks names the front-end (inbound) attachment plproxy-..., the back-end ones ngrok-...
-  $kind = if ($e.target -like '*plproxy*') { 'inbound (front end)' } elseif ($e.target -like '*ngrok*') { 'back end' } else { 'other' }
-  [pscustomobject]@{
-    Name = $e.name; Region = ($e.region -replace '^.*/', ''); IP = $e.IPAddress
-    Network = ($e.network -replace '^.*/', ''); Status = (Get-Prop $e 'pscConnectionStatus'); Kind = $kind
+# Prompts. Menus go to the host so that only the answer is returned.
+function Read-Choice([string]$Prompt, [object[]]$Items, [scriptblock]$Label, [int]$Default = 0) {
+  $Items = @($Items | Where-Object { $null -ne $_ })
+  if (-not $Items) { return $null }
+  if ($Items.Count -eq 1 -or -not $interactive) { return $Items[$Default] }
+  for ($i = 0; $i -lt $Items.Count; $i++) { Write-Host ('  [{0}] {1}' -f ($i + 1), (& $Label $Items[$i])) }
+  while ($true) {
+    $a = Read-Host "$Prompt (Enter for $($Default + 1))"
+    if (-not $a) { return $Items[$Default] }
+    $n = 0
+    if ([int]::TryParse($a.Trim(), [ref]$n) -and $n -ge 1 -and $n -le $Items.Count) { return $Items[$n - 1] }
+    Write-Caution "Type a number from 1 to $($Items.Count)"
   }
 }
-$rows | Format-Table -AutoSize | Out-String -Width 200 | ForEach-Object { $_.TrimEnd() }
-$front = @($rows | Where-Object { $_.Kind -like 'inbound*' })
-if (-not $front) { throw 'None of them is an inbound (front-end) endpoint; the browser tunnel needs one' }
-if ($front.Count -gt 1) { Write-Caution "More than one inbound endpoint; using $($front[0].Name). Edit the settings for another." }
-$fe = $front[0]
-if ($fe.Status -ne 'ACCEPTED') { Write-Caution "$($fe.Name) is $($fe.Status), not ACCEPTED; register it in the Databricks account" }
+function Read-Value([string]$Prompt, [string]$Default) {
+  if (-not $interactive) { return $Default }
+  $a = Read-Host "$Prompt (Enter for $Default)"
+  if ($a) { return $a.Trim() } else { return $Default }
+}
+function Read-YesNo([string]$Prompt) {
+  if (-not $interactive) { return $false }
+  $a = Read-Host "$Prompt [Y/n]"
+  return (-not $a -or $a -match '^\s*y')
+}
 
-Write-Step "Subnets of $($fe.Network) in $($fe.Region)"
-$subnets = @(Get-GcloudJson compute networks subnets list --project $NetworkProject "--network=$($fe.Network)" "--regions=$($fe.Region)") | Where-Object { $_ }
-foreach ($sn in $subnets) { "  {0,-32} {1}" -f $sn.name, $sn.ipCidrRange }
-# Prefer a subnet other than the endpoint's own; any subnet in the region works.
+# --- This computer -----------------------------------------------------------------------
+Write-Step 'This computer'
+if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) {
+  Write-Bad 'gcloud not found. Install the Google Cloud CLI (https://cloud.google.com/sdk/docs/install), then open a new PowerShell window.'
+  exit 1
+}
+Write-Ok 'Google Cloud CLI'
+if ((Get-Command ssh -ErrorAction SilentlyContinue) -and (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) { Write-Ok 'OpenSSH client' }
+else { Write-Bad 'OpenSSH client not found. In an administrator PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0' }
+$chrome = @('HKCU:', 'HKLM:') | ForEach-Object { "$_\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" } | Where-Object { Test-Path $_ }
+if ($chrome) { Write-Ok 'Google Chrome' } else { Write-Bad 'Google Chrome not found. Install it from https://www.google.com/chrome/' }
+
+# --- gcloud account ----------------------------------------------------------------------
+Write-Step 'gcloud account'
+$accounts = @(Get-Gcloud auth list '--format=value(account)' | Where-Object { $_ })
+if (-not $accounts -and (Read-YesNo 'No account is logged in to gcloud. Log in now (opens a browser)?')) {
+  & gcloud auth login | Out-Host
+  $accounts = @(Get-Gcloud auth list '--format=value(account)' | Where-Object { $_ })
+}
+if (-not $accounts) { Write-Bad 'Log in first: gcloud auth login'; exit 1 }
+$active = if ($S['GCLOUD_ACCOUNT']) { $S['GCLOUD_ACCOUNT'] } else { "$(Get-Gcloud config get-value account)".Trim() }
+$account = Read-Choice 'Account to use' $accounts { param($a) if ($a -eq $active) { "$a (active)" } else { $a } } ([Math]::Max(0, [array]::IndexOf($accounts, $active)))
+$env:CLOUDSDK_CORE_ACCOUNT = $account
+Write-Ok $account
+
+# --- Endpoints ---------------------------------------------------------------------------
+function Get-Endpoints([string]$InProject) {
+  $eps = @(Get-GcloudJson compute forwarding-rules list --project $InProject '--filter=target~serviceAttachments' --quiet) | Where-Object { $_ }
+  # Databricks has two service attachments per region: plproxy-... (the workspace's web
+  # app and REST API) and ngrok-... (the secure cluster connectivity relay). An inbound
+  # endpoint goes to plproxy alone. A back-end setup has an endpoint to each, in the
+  # workspace's VPC, so a plproxy endpoint on a network that also has an ngrok one is
+  # taken for the back-end REST API endpoint.
+  $relayNets = @($eps | Where-Object { $_.target -like '*ngrok*' } | ForEach-Object { $_.network })
+  foreach ($e in $eps) {
+    $kind = if ($e.target -like '*ngrok*') { 'back end (relay)' }
+      elseif ($e.target -like '*plproxy*' -and $relayNets -contains $e.network) { 'back end (REST API)' }
+      elseif ($e.target -like '*plproxy*') { 'inbound' }
+      else { 'other' }
+    [pscustomobject]@{
+      Project = $InProject; Name = $e.name; Region = ($e.region -replace '^.*/', ''); IP = $e.IPAddress
+      Network = ($e.network -replace '^.*/', ''); Status = (Get-Prop $e 'pscConnectionStatus'); Kind = $kind
+    }
+  }
+}
+$epLabel = { param($e) '{0}  {1}  {2}  {3}  {4}' -f $e.Project, $e.Name, $e.Region, $e.IP, $e.Status }
+
+$picked = $null
+if (-not $NetworkProject) {
+  Write-Step 'Searching your projects for inbound PSC endpoints to Databricks'
+  $projects = @(Get-Gcloud projects list '--format=value(projectId)' '--sort-by=projectId' | Where-Object { $_ })
+  if (-not $projects) { Write-Bad "$account can't list any projects. Run again with the project's ID: .\windows\0-Find-Settings.ps1 <project>"; exit 1 }
+  if ($projects.Count -gt 40) {
+    if (-not $interactive) { Write-Bad "$($projects.Count) projects; run again with the project's ID"; exit 1 }
+    $f = Read-Host "You can see $($projects.Count) projects. Type the network project's ID, or part of it to search"
+    $exact = @($projects | Where-Object { $_ -eq $f.Trim() })
+    $projects = if ($exact) { $exact } else { @($projects | Where-Object { $_ -like "*$($f.Trim())*" }) }
+    if (-not $projects) { Write-Bad "No project matches '$f'"; exit 1 }
+  }
+  Write-Host "  $($projects.Count) project(s); a few seconds each" -ForegroundColor DarkGray
+  $env:CLOUDSDK_CORE_DISABLE_PROMPTS = '1'   # don't offer to enable the Compute API where it's off
+  $found = @(); $i = 0
+  foreach ($p in $projects) {
+    $i++
+    Write-Progress -Activity 'Searching projects for inbound PSC endpoints' -Status $p -PercentComplete (100 * $i / $projects.Count)
+    $found += @(Get-Endpoints $p | Where-Object { $_.Kind -eq 'inbound' })
+  }
+  Write-Progress -Activity 'Searching projects for inbound PSC endpoints' -Completed
+  Remove-Item Env:CLOUDSDK_CORE_DISABLE_PROMPTS
+  if (-not $found) {
+    Write-Bad "None of these projects has an inbound PSC endpoint that $account can see. If it's in a project you can't list, run again with its ID."
+    exit 1
+  }
+  $found = @($found | Sort-Object @{ e = { $_.Status -ne 'ACCEPTED' } }, Project, Name)
+  $picked = Read-Choice 'Endpoint to use' $found $epLabel
+  $NetworkProject = $picked.Project
+}
+
+Write-Step "PSC endpoints to Databricks in $NetworkProject"
+$rows = @(Get-Endpoints $NetworkProject)
+if (-not $rows) { Write-Bad "No PSC endpoints to service attachments in $NetworkProject (or no compute.forwardingRules.list there)"; exit 1 }
+$rows | Format-Table Name, Region, IP, Network, Status, Kind -AutoSize | Out-String -Width 200 | ForEach-Object { $_.TrimEnd() }
+$front = @($rows | Where-Object { $_.Kind -eq 'inbound' } | Sort-Object @{ e = { $_.Status -ne 'ACCEPTED' } }, Name)
+if (-not $front) {
+  Write-Bad 'None of them is an inbound (front-end) endpoint; the browser tunnel needs one. An endpoint to plproxy on a network that also has a relay (ngrok) endpoint counts as back end; if yours is really inbound, fill in the settings by hand.'
+  exit 1
+}
+$fe = if ($picked) { $front | Where-Object { $_.Name -eq $picked.Name } | Select-Object -First 1 } else { Read-Choice 'Inbound endpoint to use' $front $epLabel }
+if ($fe.Status -ne 'ACCEPTED') { Write-Caution "$($fe.Name) is $($fe.Status), not ACCEPTED; register it in the Databricks account" }
+Write-Ok "Endpoint $($fe.Name), $($fe.IP), network $($fe.Network), $($fe.Region)"
+
+# --- Subnet ------------------------------------------------------------------------------
+Write-Step "Subnet for the VM ($($fe.Network) in $($fe.Region))"
 function Test-InCidr([string]$Ip, [string]$Cidr) {
   $p = $Cidr -split '/'; $len = [int]$p[1]
   $a = ([Net.IPAddress]::Parse($Ip)).GetAddressBytes(); $b = ([Net.IPAddress]::Parse($p[0])).GetAddressBytes()
@@ -49,53 +152,114 @@ function Test-InCidr([string]$Ip, [string]$Cidr) {
   [int64]$size = [math]::Pow(2, 32 - $len)
   return ([math]::Floor($x / $size) -eq [math]::Floor($y / $size))
 }
-$subnet = @($subnets | Where-Object { -not (Test-InCidr $fe.IP $_.ipCidrRange) }) + @($subnets) | Select-Object -First 1
-if (-not $subnet) { Write-Caution "No subnet in $($fe.Region) on $($fe.Network); create one for the VM" }
+$subnets = @(Get-GcloudJson compute networks subnets list --project $NetworkProject "--network=$($fe.Network)" "--regions=$($fe.Region)") | Where-Object { $_ }
+# Any subnet in the region works; one other than the endpoint's own is tidier.
+$candidates = @($subnets | Where-Object { -not (Test-InCidr $fe.IP $_.ipCidrRange) })
+if (-not $candidates) { $candidates = $subnets }
+$subnet = Read-Choice 'Subnet to use' $candidates { param($s) '{0}  {1}' -f $s.name, $s.ipCidrRange }
+if ($subnet) { Write-Ok "$($subnet.name) ($($subnet.ipCidrRange))" }
+else { Write-Caution "No subnet in $($fe.Region) on $($fe.Network); create one for the VM, then set SUBNET" }
 
-Write-Step "gcp.databricks.com private zones in $NetworkProject"
+# --- Workspace ---------------------------------------------------------------------------
+Write-Step "Workspaces in the gcp.databricks.com private zone ($NetworkProject)"
 $wsHosts = @(); $wsRegion = $null; $seen = @{}
 $zones = @(Get-GcloudJson dns managed-zones list --project $NetworkProject '--filter=dnsName=gcp.databricks.com. AND visibility=private') | Where-Object { $_ }
-if (-not $zones) { Write-Caution "None found in $NetworkProject. The zone may live in another project (bound across projects or through DNS peering); set WORKSPACE_URL by hand." }
+if (-not $zones) { Write-Caution "No zone found in $NetworkProject. It may live in another project (bound across projects or through DNS peering)." }
+# The VM resolves names through the zones attached to its network; read those when there are any.
+$attached = @($zones | Where-Object {
+  @(Get-Prop (Get-Prop $_ 'privateVisibilityConfig') 'networks' | Where-Object { $_ } | ForEach-Object { $_.networkUrl -replace '^.*/', '' }) -contains $fe.Network })
+if ($zones -and -not $attached) { Write-Caution "No gcp.databricks.com zone in $NetworkProject is attached to $($fe.Network), so the VM won't resolve the workspace through the endpoint" }
+else { $zones = $attached }
 foreach ($z in $zones) {
-  $nets = @(Get-Prop (Get-Prop $z 'privateVisibilityConfig') 'networks' | Where-Object { $_ } | ForEach-Object { $_.networkUrl -replace '^.*/', '' })
-  $attached = $nets -contains $fe.Network
-  "  zone $($z.name), attached to: $($nets -join ', ')"
-  if (-not $attached) { Write-Caution "Zone $($z.name) isn't attached to $($fe.Network), so the VM won't use it" }
-  $records = @(Get-GcloudJson dns record-sets list --zone $z.name --project $NetworkProject '--filter=type=A') | Where-Object { $_ }
-  foreach ($r in $records) {
-    $name = $r.name.TrimEnd('.')
-    $ips = @($r.rrdatas)
-    $mark = if ($ips -contains $fe.IP) { '' } else { '   (not the endpoint IP)' }
-    "    {0,-52} {1}{2}" -f $name, ($ips -join ', '), $mark
-    $seen[$name] = $ips
+  foreach ($r in @(Get-GcloudJson dns record-sets list --zone $z.name --project $NetworkProject '--filter=type=A') | Where-Object { $_ }) {
+    $name = $r.name.TrimEnd('.'); $ips = @($r.rrdatas); $seen[$name] = $ips
     if ($ips -contains $fe.IP -and $name -match '^\d+\.\d+\.gcp\.databricks\.com$') { $wsHosts += $name }
     if ($ips -contains $fe.IP -and $name -match '^([a-z0-9-]+)\.psc-auth\.gcp\.databricks\.com$') { $wsRegion = $Matches[1] }
   }
 }
-foreach ($w in $wsHosts) {
-  if (-not $seen.ContainsKey("dp-$w")) { Write-Caution "No A record for dp-$w; add one pointing to $($fe.IP)" }
+$ws = Read-Choice 'Workspace to use' $wsHosts { param($h) "https://$h" }
+if ($ws) {
+  Write-Ok "https://$ws"
+  if (-not $seen.ContainsKey("dp-$ws")) { Write-Caution "No A record for dp-$ws; add one pointing to $($fe.IP)" }
+} else {
+  $typed = Read-Value 'Workspace URL (from the Databricks account console)' ''
+  if ($typed) { $ws = ($typed -replace '^https?://', '').TrimEnd('/') }
+  else { Write-Caution 'No workspace URL; set WORKSPACE_URL in the file' }
 }
 if ($zones -and -not $wsRegion) { Write-Caution "No <region>.psc-auth.gcp.databricks.com record pointing to $($fe.IP); browser sign-in needs it" }
-if ($wsHosts.Count -gt 1) { Write-Caution "Several workspaces use this endpoint; using $($wsHosts[0]). Edit WORKSPACE_URL for another." }
 
-$lines = @(
-  "# Found by windows\0-Find-Settings.ps1 on $(Get-Date -Format yyyy-MM-dd). Check the values, then run .\windows\1-New-JumpVm.ps1",
-  "PROJECT=$Project",
-  "NETWORK_PROJECT=$NetworkProject",
-  "REGION=$($fe.Region)",
-  "ZONE=$($fe.Region)-b",
-  "NETWORK=$($fe.Network)",
-  "SUBNET=$(if ($subnet) { $subnet.name } else { 'CHANGE-ME' })",
-  "WORKSPACE_URL=$(if ($wsHosts) { 'https://' + $wsHosts[0] } else { 'https://CHANGE-ME.gcp.databricks.com' })"
-)
-if ($wsRegion -and $wsRegion -ne $fe.Region) { $lines += "WORKSPACE_REGION=$wsRegion" }
-
-Write-Step 'Settings'
-$lines | ForEach-Object { "  $_" }
-if ($Save) {
-  $target = Join-Path (Split-Path $PSScriptRoot -Parent) 'psc-browser-tunnel.env'
-  if (Test-Path -LiteralPath $target) { Write-Caution "$target exists; not overwritten. Copy the lines above into it." }
-  else { [IO.File]::WriteAllLines($target, [string[]]$lines); Write-Ok "Wrote $target" }
-} else {
-  Write-Step 'Run again with -Save to write them to psc-browser-tunnel.env'
+# --- VM project --------------------------------------------------------------------------
+if (-not $Project) {
+  Write-Step 'Project for the jump VM'
+  $Project = Read-Value 'Project ID' $NetworkProject
 }
+if ($Project -ne $NetworkProject -and -not (Get-Gcloud projects describe $Project '--format=value(projectId)')) {
+  Write-Caution "Can't read project $Project; check the ID"
+}
+
+# --- Settings file -----------------------------------------------------------------------
+$fileValues = @{}
+$target = $S['CONFIG_FILE']
+$existing = if (Test-Path -LiteralPath $target) { @(Get-Content -LiteralPath $target) } else { @() }
+# Keep the file's line endings; a new file gets Windows ones.
+$nl = if ($existing -and ([IO.File]::ReadAllText($target) -notmatch "`r`n")) { "`n" } else { "`r`n" }
+foreach ($line in $existing) {
+  if ($line -match '^\s*([A-Z_][A-Z0-9_]*)=(.*)$') { $fileValues[$Matches[1]] = (($Matches[2] -replace '\s+#.*$', '').Trim()).Trim('"', "'") }
+}
+# Keep a zone the file already has in this region.
+$zone = if ($fileValues['ZONE'] -like "$($fe.Region)-*") { $fileValues['ZONE'] } else { "$($fe.Region)-b" }
+$new = [ordered]@{
+  PROJECT         = $Project
+  NETWORK_PROJECT = $NetworkProject
+  REGION          = $fe.Region
+  ZONE            = $zone
+  NETWORK         = $fe.Network
+  SUBNET          = $(if ($subnet) { $subnet.name } else { 'CHANGE-ME' })
+  WORKSPACE_URL   = $(if ($ws) { "https://$ws" } else { 'https://CHANGE-ME.gcp.databricks.com' })
+}
+if ($wsRegion -and $wsRegion -ne $fe.Region) { $new['WORKSPACE_REGION'] = $wsRegion }
+if ($accounts.Count -gt 1 -or $fileValues['GCLOUD_ACCOUNT']) { $new['GCLOUD_ACCOUNT'] = $account }
+
+Write-Step "Settings for $target"
+$changes = 0
+foreach ($k in $new.Keys) {
+  $old = $fileValues[$k]
+  if ($old -eq $new[$k]) { Write-Host ('  {0,-17}{1}' -f $k, $new[$k]) }
+  elseif ($old) { Write-Host ('  {0,-17}{1}   (was {2})' -f $k, $new[$k], $old) -ForegroundColor Yellow; $changes++ }
+  else { Write-Host ('  {0,-17}{1}   (new)' -f $k, $new[$k]) -ForegroundColor Green; $changes++ }
+}
+
+$next = 'Next: .\windows\3-Test-Iam.ps1 to check your roles, then .\windows\1-New-JumpVm.ps1'
+if (-not $changes) { Write-Ok 'The file already has these values'; Write-Step $next; exit 0 }
+if (-not ($Save -or (Read-YesNo "Write them to $target?"))) {
+  Write-Step 'Not written. Run again with -Save, or copy the values into the file.'
+  exit 0
+}
+
+if ($existing) {
+  # Change only these keys, keep everything else, including inline comments.
+  Copy-Item -LiteralPath $target "$target.bak" -Force
+  $lines = New-Object System.Collections.Generic.List[string]
+  $existing | ForEach-Object { $lines.Add($_) }
+  foreach ($k in $new.Keys) {
+    $at = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*$k=") { $at = $i; break } }
+    if ($at -lt 0) { for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*#\s*$k=") { $at = $i; break } } }
+    $comment = if ($at -ge 0 -and $lines[$at] -match '\S(\s+#.*)$') { $Matches[1] } else { '' }
+    if ($at -ge 0) { $lines[$at] = "$k=$($new[$k])$comment" } else { $lines.Add("$k=$($new[$k])") }
+  }
+  [IO.File]::WriteAllText($target, (($lines -join $nl) + $nl))
+  Write-Ok "Updated $target (the old file is $target.bak)"
+} else {
+  # A new file: these values, then the optional settings from the template, commented out.
+  $lines = @("# Written by windows\0-Find-Settings.ps1 on $(Get-Date -Format yyyy-MM-dd).") + @($new.Keys | ForEach-Object { "$_=$($new[$_])" })
+  $example = Join-Path (Split-Path $PSScriptRoot -Parent) 'psc-browser-tunnel.env.example'
+  if (Test-Path -LiteralPath $example) {
+    $tmpl = @(Get-Content -LiteralPath $example)
+    $from = [array]::IndexOf($tmpl, '# Optional')
+    if ($from -ge 0) { $lines += @('') + @($tmpl[$from..($tmpl.Count - 1)] | Where-Object { $_ -notmatch "^#\s*($(@($new.Keys) -join '|'))=" }) }
+  }
+  [IO.File]::WriteAllLines($target, [string[]]$lines)
+  Write-Ok "Wrote $target"
+}
+Write-Step $next

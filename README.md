@@ -125,10 +125,11 @@ Set these in `psc-browser-tunnel.env` (next to the script) or as environment var
 
 ### Finding the values
 
-On Windows, `.\windows\0-Find-Settings.ps1 -NetworkProject <project>` finds them and writes the file. Elsewhere, these commands give them, run against the project that holds the inbound endpoint:
+On Windows, `.\windows\0-Find-Settings.ps1` finds them, asking when there's a choice, and writes the file. Elsewhere, these commands give them, run against the project that holds the inbound endpoint:
 
 ```bash
-# NETWORK_PROJECT is this project. The inbound endpoint's target ends in plproxy-...;
+# NETWORK_PROJECT is this project. The inbound endpoint's target ends in plproxy-... (an endpoint
+# to plproxy on a network that also has one to ngrok-... is a back-end pair, not inbound);
 # its region is REGION and its network is NETWORK.
 gcloud compute forwarding-rules list --project <project> --filter="target~serviceAttachments" \
   --format="table(name,region.basename(),IPAddress,network.basename(),pscConnectionStatus,target.basename())"
@@ -205,16 +206,19 @@ To check the tools: `Get-Command gcloud, ssh, ssh-keygen` and `gcloud auth list`
 git clone https://github.com/ryeknowles/databricks-gcp-psc-browser-tunnel.git
 cd databricks-gcp-psc-browser-tunnel
 
-.\windows\0-Find-Settings.ps1 -NetworkProject <project-with-the-inbound-endpoint> -Save
+.\windows\0-Find-Settings.ps1     # checks this computer, finds your settings, writes the file
+.\windows\3-Test-Iam.ps1         # do you have the roles? prints the grants if not
 .\windows\1-New-JumpVm.ps1       # APIs, firewall rule and VM
 .\windows\2-Test-Firewall.ps1    # can IAP reach the VM, and the VM the endpoint?
-.\windows\3-Test-Iam.ps1         # do you have the permissions each script needs?
 .\windows\4-Test-Workspace.ps1   # DNS and HTTPS from the VM
 .\windows\5-Start-Tunnel.ps1     # opens Chrome through the VM; leave it running
 ```
 
-1. `0-Find-Settings.ps1` reads the project that holds the inbound endpoint (the Shared VPC host project, if any) and writes `psc-browser-tunnel.env`. Add `-Project <project>` when the VM goes in another project, such as a Shared VPC service project. Check the values it prints. You can also copy `psc-browser-tunnel.env.example` and fill it in; the settings are in [Settings](#settings).
-2. `3-Test-Iam.ps1` doesn't need the VM, so you can run it first to see whether you have the roles for the others.
+1. `0-Find-Settings.ps1` needs nothing from you up front. It checks that gcloud, the OpenSSH client and Chrome are installed, offers `gcloud auth login` if no account is logged in, and searches the projects you can see for inbound PSC endpoints to Databricks. It then picks the subnet for the VM and the workspace URL from the `gcp.databricks.com` private zone. Where there's more than one endpoint, account, subnet or workspace, it shows a numbered list; press Enter for the first. It asks which project the VM goes in (Enter for the endpoint's project; give the service project with Shared VPC), shows the values, and writes `psc-browser-tunnel.env` when you say yes.
+   - If you know the project that holds the endpoint, name it to skip the search: `.\windows\0-Find-Settings.ps1 <project>`. With more than 40 projects, it asks for the ID or part of it.
+   - Run it again whenever something changes. It updates only the values it finds, keeps the rest of the file and its comments, and saves the old file as `psc-browser-tunnel.env.bak`.
+   - Other settings, such as `VM_NAME` or `MODE`, are listed commented out in the file; see [Settings](#settings).
+2. `3-Test-Iam.ps1` doesn't need the VM. If a role is missing, it prints the commands that grant just what's needed.
 3. A new VM takes about a minute to start SSH. `4-Test-Workspace.ps1` retries until it answers.
 4. Sign in to the workspace in the Chrome window that `5-Start-Tunnel.ps1` opens. Ctrl-C in its PowerShell window closes the tunnel.
 5. To confirm where the traffic goes, run `.\windows\6-Test-TrafficPath.ps1` in a second PowerShell window while the tunnel is open.
@@ -227,7 +231,7 @@ If PowerShell says that running scripts is disabled, run `Set-ExecutionPolicy -S
 
 | Script | What it does | Changes |
 |---|---|---|
-| `0-Find-Settings.ps1` | Lists the PSC endpoints to Databricks in the project and picks the inbound one. Then lists the subnets in its region, and the `gcp.databricks.com` private zone's A records, which give the workspace URL and region. Warns about a missing `dp-` or `psc-auth` record, or a zone that isn't attached to the VPC. `-Save` writes the settings file unless one exists. | Nothing (writes the settings file with `-Save`) |
+| `0-Find-Settings.ps1` | Checks for gcloud, OpenSSH and Chrome, and a logged-in account. Finds the inbound PSC endpoints to Databricks, in the project you name or in every project you can see. An endpoint to the `plproxy` attachment counts as inbound unless its network also has an endpoint to the relay (`ngrok`), which marks a back-end pair. Then finds the subnets in its region and the workspace URL and region from the `gcp.databricks.com` zone attached to that network, and warns about a missing `dp-` or `psc-auth` record. Asks when there's a choice, then writes or updates the settings file. `-Project` sets the VM project, `-Save` writes without asking, `-Auto` asks nothing. | Nothing (writes only the local settings file) |
 | `1-New-JumpVm.ps1` | As `up`. Enables whichever of the Compute Engine, IAP, and OS Login APIs are off, creates the firewall rule and the VM, and lists the PSC endpoints. The VM also gets `enable-guest-attributes=TRUE`, so it publishes its SSH host keys. | Google Cloud |
 | `2-Test-Firewall.ps1` | Reads the rules and policies that apply to the VM's network interface: hierarchical firewall policies, then VPC firewall rules and network firewall policies in the VPC's enforcement order. Says whether tcp:22 from IAP's range, and tcp:443 to each inbound PSC endpoint, is allowed, and by which rule. Rules that match on FQDNs, address groups, regions, threat intelligence, or secure tags show as `unknown`. | Nothing |
 | `3-Test-Iam.ps1` | Asks Google Cloud (`testIamPermissions`) which of the permissions each script needs your account has, on the VM project, the network project, and the subnet. When some are missing, it prints the grants that fix them: the fewest, smallest predefined roles that cover only what's missing, each on the narrowest resource. `-Scripts 4,5,6` checks only what using the tunnel needs; `-Member group:...` writes the fix for a group; `-Terraform` writes it as Terraform. A role granted on a single VM doesn't show up. | Nothing |
@@ -277,7 +281,9 @@ For a Windows Server jump VM instead, set `IMAGE_PROJECT=windows-cloud`, `IMAGE_
 | `Host key verification failed` (Windows scripts) | The VM publishes no host keys and was created again; `7-Remove-JumpVm.ps1` deletes its known hosts file, or delete `~\.psc-browser-tunnel\known_hosts-<VM_NAME>` |
 | `... cannot be loaded because running scripts is disabled on this system` | PowerShell's execution policy; see [Windows computers](#windows-computers) |
 | `Nothing listens on 127.0.0.1:1080` (`6-Test-TrafficPath.ps1`) | Start `5-Start-Tunnel.ps1` first, in another window |
-| `0-Find-Settings.ps1` finds no endpoint or no zone | The endpoint or the `gcp.databricks.com` zone is in another project; run it against that project, or fill in the settings by hand |
+| `0-Find-Settings.ps1` finds no endpoint or no zone | The endpoint is in a project your account can't list, or the `gcp.databricks.com` zone is in another project; name the project (`0-Find-Settings.ps1 <project>`), or fill in the settings by hand |
+| `Missing from ...` or `No settings file at ...` | Run `.\windows\0-Find-Settings.ps1` |
+| `0-Find-Settings.ps1` calls your inbound endpoint a back end | Its network also has an endpoint to the relay (`ngrok`) attachment; fill in the settings by hand |
 | `gcloud compute ssh --troubleshoot` | gcloud's checks for IAP, permissions, and the VM. It can create a Connectivity Test in the project. |
 
 ## References

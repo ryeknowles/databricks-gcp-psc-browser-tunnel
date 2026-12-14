@@ -61,8 +61,12 @@ function Read-PscSettings {
 
 function Assert-Settings {
   param([string[]]$Names)
-  foreach ($n in $Names) {
-    if (-not $S[$n]) { throw "$n is not set (environment or $($S['CONFIG_FILE']))" }
+  $bad = @($Names | Where-Object { -not $S[$_] -or $S[$_] -match 'CHANGE-ME' })
+  if ($bad) {
+    if (Test-Path -LiteralPath $S['CONFIG_FILE']) { Write-Bad "Missing from $($S['CONFIG_FILE']): $($bad -join ', ')" }
+    else { Write-Bad "No settings file at $($S['CONFIG_FILE'])" }
+    Write-Host '  .\windows\0-Find-Settings.ps1 finds the settings and writes the file.' -ForegroundColor DarkGray
+    exit 1
   }
 }
 
