@@ -34,6 +34,7 @@ Tested on 2026-12-14 from Windows 11 (Windows PowerShell 5.1, OpenSSH for Window
 | `0-Find-Settings.ps1 -Save` | From the transit project alone: found the inbound endpoint (`ACCEPTED`), both subnets, and the zone's three A records. It chose the VM subnet over the endpoint's /28 and wrote the same values that had been set by hand. |
 | `1-New-JumpVm.ps1` with `DRY_RUN=1` | Printed the firewall rule and VM commands, created nothing, and listed the endpoint (`ACCEPTED`) |
 | `3-Test-Iam.ps1` | Every permission present (the test account has broad roles, so a missing permission wasn't seen). The subnet check and the same-domain check for `roles/compute.osLoginExternalUser` worked. After many calls in a row, Google answered `429 Too Many Requests` for up to about half a minute; the script now waits and retries, and a run that hit it passed after 35 seconds. |
+| `3-Test-Iam.ps1` fix, with missing permissions simulated | Nine cases, with Google's answers replaced locally: nothing missing; no roles, all scripts or only 4 to 6; no firewall rights; only the subnet; only IAP, as Terraform for a group; only the optional permissions; and the VM in a project of its own, with gcloud and Terraform output. Each fix named only roles that cover what was missing, on the right project or subnet, and the roles' permission lists were checked against `gcloud iam roles describe`. This found that an account with none of the permissions got neither FAIL lines nor a fix, because Google then leaves out the permission list (also true before this change); fixed. |
 | `1-New-JumpVm.ps1` | APIs already on, so none were enabled. Created the firewall rule and the VM with no external IP, with `enable-oslogin` and `enable-guest-attributes`. |
 | `2-Test-Firewall.ps1` | VM running, tag present, no firewall policies on the VPC. tcp:22 and tcp:3389 from IAP allowed by the new rule; tcp:443 to the endpoint allowed by the implied egress rule. Hierarchical and network firewall policies, deny rules, partial ranges, tags, ports, and the enforcement order were checked separately against 16 made-up rule sets, all with the expected result. |
 | `4-Test-Workspace.ps1` | Right after `1-New-JumpVm.ps1` finished, with no retry needed. Three host keys from guest attributes, checked strictly. The workspace URL, the `dp-` URL, and `us-central1.psc-auth.gcp.databricks.com` resolved to the endpoint IP; `us-central1.psc` and `accounts` didn't resolve. HTTPS returned 303 from the endpoint IP. |
@@ -48,7 +49,7 @@ Tested on 2026-12-14 from Windows 11 (Windows PowerShell 5.1, OpenSSH for Window
 
 ## Not tested
 
-- The Windows scripts with an account that lacks some permissions
+- The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder
 - Context-based ingress private access policies, and an endpoint in a different region from the workspace

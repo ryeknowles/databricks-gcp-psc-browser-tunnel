@@ -201,13 +201,23 @@ If PowerShell says that running scripts is disabled, run `Set-ExecutionPolicy -S
 | `0-Find-Settings.ps1` | Lists the PSC endpoints to Databricks in the project and picks the inbound one. Then lists the subnets in its region, and the `gcp.databricks.com` private zone's A records, which give the workspace URL and region. Warns about a missing `dp-` or `psc-auth` record, or a zone that isn't attached to the VPC. `-Save` writes the settings file unless one exists. | Nothing (writes the settings file with `-Save`) |
 | `1-New-JumpVm.ps1` | As `up`. Enables whichever of the Compute Engine, IAP, and OS Login APIs are off, creates the firewall rule and the VM, and lists the PSC endpoints. The VM also gets `enable-guest-attributes=TRUE`, so it publishes its SSH host keys. | Google Cloud |
 | `2-Test-Firewall.ps1` | Reads the rules and policies that apply to the VM's network interface: hierarchical firewall policies, then VPC firewall rules and network firewall policies in the VPC's enforcement order. Says whether tcp:22 from IAP's range, and tcp:443 to each inbound PSC endpoint, is allowed, and by which rule. Rules that match on FQDNs, address groups, regions, threat intelligence, or secure tags show as `unknown`. | Nothing |
-| `3-Test-Iam.ps1` | Asks Google Cloud (`testIamPermissions`) which of the permissions each script needs your account has, on the VM project, the network project, and the subnet, and names the role for any that's missing. A role granted on a single VM doesn't show up. | Nothing |
+| `3-Test-Iam.ps1` | Asks Google Cloud (`testIamPermissions`) which of the permissions each script needs your account has, on the VM project, the network project, and the subnet. When some are missing, it prints the grants that fix them: the fewest, smallest predefined roles that cover only what's missing, each on the narrowest resource. `-Scripts 4,5,6` checks only what using the tunnel needs; `-Member group:...` writes the fix for a group; `-Terraform` writes it as Terraform. A role granted on a single VM doesn't show up. | Nothing |
 | `4-Test-Workspace.ps1` | As `check`, over an IAP tunnel to port 22 and `ssh` | Your OS Login profile |
 | `5-Start-Tunnel.ps1` | As `tunnel`: an IAP tunnel to port 22, `ssh -D`, and Chrome with its own profile. `$env:MODE = 'all'` switches the browser mode; `-NoBrowser` opens only the proxy. | Your OS Login profile |
 | `6-Test-TrafficPath.ps1` | While the tunnel is open: whether this computer has its own path to the endpoint (a VPN, for example) and which programs use it; that the tunnel's Chrome window connects only to the proxy and to public addresses; where the IAP connection goes; and, on the VM, that every SSH session comes from IAP's range and how many connections go on to the endpoint. See [Checking that traffic goes through the endpoint](#checking-that-traffic-goes-through-the-endpoint). | Your OS Login profile |
 | `7-Remove-JumpVm.ps1` | As `down`. Keeps the firewall rule while another VM in the project carries its tag. `-Yes` skips gcloud's prompts; `-RemoveKey` takes your key off OS Login. | Google Cloud |
 
-Roles are the same as for the bash commands (see [Roles](#before-you-start)). `2-Test-Firewall.ps1` also needs `compute.instances.getEffectiveFirewalls`, which `roles/compute.instanceAdmin.v1` has.
+Roles are the same as for the bash commands (see [Roles](#before-you-start)), but you don't need to work them out: `3-Test-Iam.ps1` names the ones you're missing. For example, someone who only uses a VM that someone else created, with no roles yet, gets:
+
+```
+==> Fix: grant user:you@example.com these 2 roles, and no others
+  # roles/compute.osLogin: compute.instances.osLogin, compute.instances.get
+  gcloud projects add-iam-policy-binding <vm-project> --member=user:you@example.com --role=roles/compute.osLogin --condition=None
+  # roles/iap.tunnelResourceAccessor: iap.tunnelInstances.accessViaIAP
+  gcloud projects add-iam-policy-binding <vm-project> --member=user:you@example.com --role=roles/iap.tunnelResourceAccessor --condition=None
+```
+
+Run it with `-Scripts 4,5,6` for that case. Someone who can change IAM on those projects runs the commands, or applies the `-Terraform` version. To create the VM as well, the fix uses `roles/compute.instanceAdmin` rather than `roles/compute.instanceAdmin.v1`: it has everything the scripts need, with about half the permissions.
 
 ### SSH keys and host keys
 
