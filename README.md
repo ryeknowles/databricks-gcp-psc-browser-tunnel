@@ -54,6 +54,13 @@ Chrome hands the hostname to the SOCKS5 proxy without resolving it locally (test
 - macOS or Linux with bash, `nc`, and Google Chrome; or Windows 10 or 11 with Google Chrome and the OpenSSH client (see [Windows computers](#windows-computers)).
 - The Google Cloud CLI, logged in: `gcloud auth login`.
 
+**Your computer's network**
+- Outbound HTTPS (port 443) to Google. gcloud calls `*.googleapis.com`, and the IAP tunnel runs over a WebSocket to `tunnel.cloudproxy.app`. A proxy or firewall that blocks WebSockets, or inspects TLS to that host, stops the tunnel even when browsing and other gcloud commands work.
+- Outbound HTTPS to the public sign-in and asset hosts that `split` mode leaves off the tunnel: `accounts.gcp.databricks.com`, your identity provider, and the Databricks UI's content hosts.
+- No route to the VPC or the endpoint. That's what the tunnel is for. If your computer already has one, such as a VPN or Interconnect, only the Chrome window that `tunnel` starts uses the tunnel; see [Checking that traffic goes through the endpoint](#checking-that-traffic-goes-through-the-endpoint).
+- A free local port for the SOCKS proxy: `1080` unless you set `SOCKS_PORT`. Nothing listens on any other address than `127.0.0.1`, and no inbound connections reach your computer.
+- No admin rights, except to add the OpenSSH client on Windows when it's missing.
+
 **Roles**
 
 | Command | Roles |
@@ -187,7 +194,10 @@ The `windows` folder has the same steps as PowerShell scripts, one per step, for
 
 - The Google Cloud CLI, logged in: `gcloud auth login`.
 - Google Chrome.
-- The OpenSSH client, an optional feature of Windows 10 (version 1809 and later) and Windows 11. If `ssh` isn't found, add it ([Get started with OpenSSH for Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)).
+- The OpenSSH client, an optional feature of Windows 10 (version 1809 and later) and Windows 11. If `ssh` isn't found, add it ([Get started with OpenSSH for Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)). Adding it needs an administrator PowerShell: `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`.
+- The network access in [Before you start](#before-you-start). The scripts' own IAP connections to the VM each take a free local port, so only `SOCKS_PORT` needs to be free.
+
+To check the tools: `Get-Command gcloud, ssh, ssh-keygen` and `gcloud auth list`.
 
 ### First run
 
@@ -261,6 +271,7 @@ For a Windows Server jump VM instead, set `IMAGE_PROJECT=windows-cloud`, `IMAGE_
 | `check` shows a public IP for the workspace URL | The private zone isn't attached to this VPC |
 | `check` resolves the names but HTTPS times out | An egress deny rule or firewall policy blocks the VM from the endpoint on tcp:443, or the endpoint isn't `ACCEPTED` |
 | The workspace rejects the request | The endpoint isn't registered in the Databricks account, or the private access settings or context-based ingress don't allow it |
+| The IAP tunnel never opens, but other `gcloud` commands work | A proxy or firewall blocks the WebSocket to `tunnel.cloudproxy.app`, or inspects its TLS; allow that host on port 443 |
 | Chrome opens without the proxy | A Chrome window with the same profile was already open; close it and run `tunnel` again |
 | `port 1080 is already in use` | Another tunnel is open; close it or set `SOCKS_PORT` |
 | `Host key verification failed` (Windows scripts) | The VM publishes no host keys and was created again; `7-Remove-JumpVm.ps1` deletes its known hosts file, or delete `~\.psc-browser-tunnel\known_hosts-<VM_NAME>` |
