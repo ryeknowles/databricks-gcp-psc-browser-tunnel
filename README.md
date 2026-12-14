@@ -7,6 +7,25 @@ This tool lets you open a Databricks on Google Cloud workspace in the browser on
 
 The VM needs no external IP address, no service account, and no extra packages. It costs about $13 a month while it exists (an `e2-small` and its 10 GB disk in `us-central1`, at list prices), so remove it when you no longer need it.
 
+## Contents
+
+- [How it works](#how-it-works)
+- [Before you start](#before-you-start)
+- [Quick start (macOS and Linux)](#quick-start-macos-and-linux)
+- [Commands](#commands)
+- [Settings](#settings)
+  - [Finding the values](#finding-the-values)
+- [Browser modes and sign-in](#browser-modes-and-sign-in)
+- [Checking that traffic goes through the endpoint](#checking-that-traffic-goes-through-the-endpoint)
+- [Organization policies and Assured Workloads](#organization-policies-and-assured-workloads)
+- [Windows computers](#windows-computers)
+  - [First run](#first-run)
+  - [What each script does](#what-each-script-does)
+  - [SSH keys and host keys](#ssh-keys-and-host-keys)
+- [Remote desktop](#remote-desktop)
+- [Troubleshooting](#troubleshooting)
+- [References](#references)
+
 ## How it works
 
 ```
