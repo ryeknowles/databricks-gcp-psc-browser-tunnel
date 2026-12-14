@@ -58,7 +58,7 @@ Chrome hands the hostname to the SOCKS5 proxy without resolving it locally (test
 - Outbound HTTPS (port 443) to Google. gcloud calls `*.googleapis.com`, and the IAP tunnel runs over a WebSocket to `tunnel.cloudproxy.app`. A proxy or firewall that blocks WebSockets, or inspects TLS to that host, stops the tunnel even when browsing and other gcloud commands work.
 - Outbound HTTPS to the public sign-in and asset hosts that `split` mode leaves off the tunnel: `accounts.gcp.databricks.com`, your identity provider, and the Databricks UI's content hosts.
 - No route to the VPC or the endpoint. That's what the tunnel is for. If your computer already has one, such as a VPN or Interconnect, only the Chrome window that `tunnel` starts uses the tunnel; see [Checking that traffic goes through the endpoint](#checking-that-traffic-goes-through-the-endpoint).
-- A free local port for the SOCKS proxy: `1080` unless you set `SOCKS_PORT`. Nothing listens on any other address than `127.0.0.1`, and no inbound connections reach your computer.
+- A free local port for the SOCKS proxy: `1080` unless you set `SOCKS_PORT`. The proxy listens only on `127.0.0.1`, and nothing needs to reach your computer from outside.
 - No admin rights, except to add the OpenSSH client on Windows when it's missing.
 
 **Roles**
