@@ -50,7 +50,12 @@ function Read-PscSettings {
     OS_LOGIN_KEY_TTL = '1d'
     AUTO_STOP        = '0'
   }
-  foreach ($k in $defaults.Keys) { if (-not $s[$k]) { $s[$k] = $defaults[$k] } }
+  foreach ($k in $defaults.Keys) {
+    # OS_LOGIN_KEY_TTL= (empty) in the file means no expiry, so its default applies only when
+    # it isn't set at all.
+    if ($k -eq 'OS_LOGIN_KEY_TTL') { if (-not $s.ContainsKey($k)) { $s[$k] = $defaults[$k] } }
+    elseif (-not $s[$k]) { $s[$k] = $defaults[$k] }
+  }
   if (-not $s['CHROME_PROFILE_DIR']) {
     $s['CHROME_PROFILE_DIR'] = Join-Path $HOME ".psc-browser-tunnel\chrome-$($s['VM_NAME'])"
   }
@@ -88,17 +93,44 @@ function Format-Args([string[]]$a) {
   ($a | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_ + '"' } else { $_ } }) -join ' '
 }
 
-# gcloud for reads: returns stdout, or $null when gcloud fails.
-function Get-Gcloud {
-  $out = & gcloud @args 2>$null
-  if ($LASTEXITCODE -ne 0) { return $null }
+# gcloud for reads: returns stdout, or $null when gcloud fails; its error line is then in
+# $script:GcloudError. List commands exit 0 with "Some requests did not succeed" when, for
+# example, a VPC Service Controls perimeter refuses them; that counts as a failure here.
+$script:GcloudError = ''
+function Invoke-GcloudRead([string[]]$GcloudArgs) {
+  $errFile = [IO.Path]::GetTempFileName()
+  try {
+    $out = & gcloud @GcloudArgs 2>$errFile
+    $code = $LASTEXITCODE
+    $err = "$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)"
+  } finally {
+    Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+  }
+  if ($code -ne 0 -or $err -match 'Some requests did not succeed') {
+    # Keep gcloud's own lines, not PowerShell's record of them.
+    $lines = @($err -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object {
+      $_ -and $_ -notmatch '^(WARNING: Some requests|At line|At char|\+ |CategoryInfo|FullyQualifiedErrorId)' })
+    $script:GcloudError = (($lines -join ' ') -replace '^gcloud(\.cmd)? : ', '')
+    return $null
+  }
   return $out
+}
+
+function Get-Gcloud { return (Invoke-GcloudRead $args) }
+
+# gcloud's error with a pointer to the README when a VPC Service Controls perimeter caused it.
+function Get-GcloudErrorHint {
+  $e = $script:GcloudError
+  if ($e -match 'vpcServiceControlsUniqueIdentifier|prohibited by organization') {
+    return "$e (a VPC Service Controls perimeter blocks this call from here; see Troubleshooting in the README)"
+  }
+  return $e
 }
 
 # gcloud for reads that return JSON.
 function Get-GcloudJson {
-  $out = & gcloud @args --format=json 2>$null
-  if ($LASTEXITCODE -ne 0) { return $null }
+  $out = Invoke-GcloudRead (@($args) + '--format=json')
+  if ($null -eq $out) { return $null }
   $text = ($out | Out-String)
   if (-not $text.Trim()) { return $null }
   return ($text | ConvertFrom-Json)
@@ -216,9 +248,9 @@ function ConvertFrom-Ttl([string]$Ttl) {
   return $total
 }
 
-# Creates the SSH key if needed and adds it to your OS Login profile; returns your POSIX user
-# name. The key is added again only when it has less than an hour left (or with -Force), which
-# saves two gcloud calls, about five seconds, on most runs.
+# Creates the SSH key if needed and adds it to your OS Login profile, or renews it there;
+# returns your POSIX user name. That happens only when the key has less than an hour left (or
+# with -Force), which saves two gcloud calls, about five seconds, on most runs.
 function Initialize-OsLoginKey {
   param([switch]$Force)
   $key = $S['SSH_KEY']
@@ -242,14 +274,31 @@ function Initialize-OsLoginKey {
     } catch { }
   }
   $ttlNote = if ($S['OS_LOGIN_KEY_TTL']) { ", expires in $($S['OS_LOGIN_KEY_TTL'])" } else { '' }
-  Write-Step "Adding $key.pub to your OS Login profile$ttlNote"
+  # Adding a key that's already in the profile leaves its expiry as it was (tested on macOS,
+  # 2026-12-14); `ssh-keys update --ttl` renews it. So read the profile first.
   # --project: OS Login checks the call against a project, and gcloud's default one may be in
   # another organization.
-  $addArgs = @('compute', 'os-login', 'ssh-keys', 'add', "--key-file=$key.pub", '--project', $S['PROJECT'], '--format=none')
-  if ($S['OS_LOGIN_KEY_TTL']) { $addArgs += "--ttl=$($S['OS_LOGIN_KEY_TTL'])" }
-  & gcloud @addArgs
-  if ($LASTEXITCODE -ne 0) { throw 'Adding the key to OS Login failed' }
   $osl = Get-GcloudJson compute os-login describe-profile --project $S['PROJECT']
+  $keyBody = @($pub -split '\s+')[1]
+  $present = $false
+  $profileKeys = Get-Prop $osl 'sshPublicKeys'
+  if ($profileKeys -and $keyBody) {
+    foreach ($p in $profileKeys.PSObject.Properties) { if ("$(Get-Prop $p.Value 'key')".Contains($keyBody)) { $present = $true } }
+  }
+  if ($present) {
+    if ($S['OS_LOGIN_KEY_TTL']) {
+      Write-Step "Renewing $key.pub in your OS Login profile$ttlNote"
+      & gcloud compute os-login ssh-keys update "--key-file=$key.pub" --project $S['PROJECT'] "--ttl=$($S['OS_LOGIN_KEY_TTL'])" --format=none
+      if ($LASTEXITCODE -ne 0) { throw 'Renewing the key in OS Login failed' }
+    }
+  } else {
+    Write-Step "Adding $key.pub to your OS Login profile$ttlNote"
+    $addArgs = @('compute', 'os-login', 'ssh-keys', 'add', "--key-file=$key.pub", '--project', $S['PROJECT'], '--format=none')
+    if ($S['OS_LOGIN_KEY_TTL']) { $addArgs += "--ttl=$($S['OS_LOGIN_KEY_TTL'])" }
+    & gcloud @addArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Adding the key to OS Login failed' }
+    if (-not (Get-Prop $osl 'posixAccounts')) { $osl = Get-GcloudJson compute os-login describe-profile --project $S['PROJECT'] }
+  }
   $user = @($osl.posixAccounts | Where-Object { $_.primary }) | Select-Object -First 1
   if (-not $user) { $user = @($osl.posixAccounts) | Select-Object -First 1 }
   if (-not $user) { throw 'Your OS Login profile has no POSIX account' }

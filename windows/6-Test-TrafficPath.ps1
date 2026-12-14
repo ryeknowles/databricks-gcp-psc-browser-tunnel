@@ -85,7 +85,7 @@ ep=$(getent hosts __HOST__ | awk '{print $1}' | head -1)
 echo "endpoint ${ep:-none}"
 ss -tnH state established '( sport = :22 )' | awk '{print "ssh-from " $4}'
 ss -tniH state established "( dport = :443 and dst ${ep:-0.0.0.0} )" | awk '
-  /:443/ { n++ }
+  /^[0-9]/ { n++ }
   { for (i = 1; i <= NF; i++) { split($i, a, ":"); if (a[1] == "bytes_sent") s += a[2]; if (a[1] == "bytes_received") r += a[2] } }
   END { printf "endpoint-conns %d %d %d\n", n, s, r }'
 '@ -replace '__HOST__', $h

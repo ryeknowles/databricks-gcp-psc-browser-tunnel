@@ -47,7 +47,7 @@ Write-Step "Ingress from IAP ($IapRange)"
 Show-Verdict 'tcp:22 (SSH, for the tunnel)' @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 22 } $true
 Show-Verdict 'tcp:3389 (RDP, optional)' @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 3389 } $false
 
-Write-Step "Egress to the inbound PSC endpoints on $($S['NETWORK'])"
+Write-Step "Egress to the PSC endpoints to Databricks on $($S['NETWORK'])"
 $eps = @(Get-GcloudJson compute forwarding-rules list --project $S['NETWORK_PROJECT'] --regions $S['REGION'] '--filter=target~serviceAttachments') |
   Where-Object { $_ -and ($_.network -replace '^.*/', '') -eq $S['NETWORK'] }
 if (-not $eps) { Write-Caution "No PSC endpoints to service attachments found on $($S['NETWORK']) in $($S['REGION']) (or no permission to list them)" }

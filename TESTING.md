@@ -111,6 +111,7 @@ Tested on 2026-12-14 against the same workspace and transit VPC, with a new VM, 
 
 ## Not tested
 
+- The Windows fixes ported from the bash script on 2026-12-14, written on macOS and not yet run on Windows: renewing an OS Login key that's already in the profile with `ssh-keys update --ttl`, an empty `OS_LOGIN_KEY_TTL` meaning no expiry, regional system firewall policies and network-context rules in `2-Test-Firewall.ps1`, the connection count in `6-Test-TrafficPath.ps1`, and gcloud's error (VPC Service Controls) in `0-Find-Settings.ps1`
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
 - `test-iam` against Google (simulated answers only), and `down` keeping the firewall rule while another VM carries its tag (a stand-in for gcloud only)
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects

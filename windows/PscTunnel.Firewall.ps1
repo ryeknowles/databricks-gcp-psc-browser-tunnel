@@ -5,7 +5,8 @@
 # policies (firewallPolicys) that apply to the VM's interface.
 #
 # Order, as Google Cloud applies it: hierarchical policies from the organization down; then
-# VPC firewall rules and the network firewall policy, in the order the VPC's
+# regional system firewall policies (managed by Google); then VPC firewall rules and the
+# network firewall policy, in the order the VPC's
 # networkFirewallPolicyEnforcementOrder sets (AFTER_CLASSIC_FIREWALL by default); then the
 # implied rules (deny ingress, allow egress). In each policy the highest-priority matching
 # rule decides: allow and deny end the evaluation, goto_next passes to the next level. Among
@@ -73,7 +74,7 @@ function Get-VpcCandidates($Rules, $Traffic, [string[]]$VmTags) {
 
 function Get-PolicyLabel($Policy) {
   $n = @('displayName', 'shortName', 'name') | ForEach-Object { Get-Prop $Policy $_ } | Where-Object { $_ } | Select-Object -First 1
-  $kind = $(if ($Policy.type -eq 'HIERARCHY') { 'hierarchical policy' } else { 'network policy' })
+  $kind = $(if ($Policy.type -eq 'HIERARCHY') { 'hierarchical policy' } elseif ("$($Policy.type)" -like 'SYSTEM*') { 'system policy' } else { 'network policy' })
   return "$kind $n"
 }
 
@@ -88,10 +89,14 @@ function Get-PolicyCandidates($Policy, $Traffic, [string]$NetworkUrl) {
     $m = Get-Prop $r 'match'
     $side = $(if ($Traffic.Direction -eq 'INGRESS') { 'src' } else { 'dest' })
     $ranges = Get-Prop $m "$($side)IpRanges"
-    $other = @('AddressGroups', 'Fqdns', 'RegionCodes', 'ThreatIntelligences', 'SecureTags') |
+    $other = @('AddressGroups', 'Fqdns', 'RegionCodes', 'ThreatIntelligences', 'SecureTags', 'NetworkType', 'NetworkContext', 'Networks') |
       Where-Object { Get-Prop $m "$side$_" }
     $certain = $true; $note = ''
-    if ($ranges) { $cov = Get-Coverage $ranges $Traffic.Peer }
+    if ($ranges -and $other) {
+      $cov = Get-Coverage $ranges $Traffic.Peer
+      $certain = ($cov -eq 'none'); $note = "also matches on $side $($other -join ', '), which this script can't evaluate"
+    }
+    elseif ($ranges) { $cov = Get-Coverage $ranges $Traffic.Peer }
     elseif ($other) { $cov = 'full'; $certain = $false; $note = "matches on $side $($other -join ', '), which this script can't evaluate" }
     else { $cov = $(if ($Traffic.Direction -eq 'EGRESS') { 'full' } else { 'none' }) }
     if ($cov -eq 'none') { continue }
@@ -133,6 +138,8 @@ function Resolve-Traffic($Effective, $Traffic, [string[]]$VmTags, [string]$Netwo
   $policies = @(Get-Prop $Effective 'firewallPolicys') | Where-Object { $_ }
   $levels = New-Object System.Collections.Generic.List[object]
   foreach ($p in $policies | Where-Object { $_.type -eq 'HIERARCHY' }) { $levels.Add(@{ Label = (Get-PolicyLabel $p); Kind = 'policy'; Policy = $p }) }
+  # Google evaluates regional system firewall policies right after hierarchical ones.
+  foreach ($p in $policies | Where-Object { "$($_.type)" -like 'SYSTEM*' }) { $levels.Add(@{ Label = (Get-PolicyLabel $p); Kind = 'policy'; Policy = $p }) }
   $vpc = @{ Label = 'VPC firewall rules'; Kind = 'vpc' }
   $net = @($policies | Where-Object { $_.type -in @('NETWORK', 'NETWORK_REGIONAL') })
   if ($EnforcementOrder -eq 'BEFORE_CLASSIC_FIREWALL') {

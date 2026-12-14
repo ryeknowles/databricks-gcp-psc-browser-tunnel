@@ -133,8 +133,12 @@ if (-not $NetworkProject) {
 }
 
 Write-Step "PSC endpoints to Databricks in $NetworkProject"
+$script:GcloudError = ''
 $rows = @(Get-Endpoints $NetworkProject)
-if (-not $rows) { Write-Bad "No PSC endpoints to service attachments in $NetworkProject (or no compute.forwardingRules.list there)"; exit 1 }
+if (-not $rows) {
+  if ($script:GcloudError) { Write-Bad "Listing the PSC endpoints in $NetworkProject failed: $(Get-GcloudErrorHint)"; exit 1 }
+  Write-Bad "No PSC endpoints to service attachments in $NetworkProject"; exit 1
+}
 $rows | Format-Table Name, Region, IP, Network, Status, Kind -AutoSize | Out-String -Width 200 | ForEach-Object { $_.TrimEnd() }
 $front = @($rows | Where-Object { $_.Kind -eq 'inbound' } | Sort-Object @{ e = { $_.Status -ne 'ACCEPTED' } }, Name)
 if (-not $front) {
