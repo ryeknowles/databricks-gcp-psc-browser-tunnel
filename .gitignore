@@ -1,0 +1,5 @@
+# Your settings: project, network and workspace URL
+psc-browser-tunnel.env
+# Local run logs
+runs/
+*.log
