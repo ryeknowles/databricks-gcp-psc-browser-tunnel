@@ -3,3 +3,4 @@ psc-browser-tunnel.env
 # Local run logs
 runs/
 *.log
+__pycache__/

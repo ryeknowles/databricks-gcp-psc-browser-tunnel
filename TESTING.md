@@ -1,6 +1,6 @@
 # Test record
 
-Tested on 2026-12-14 from macOS (bash 3.2, Google Cloud SDK 595.0.0, Chrome 158).
+Tested on 2026-12-14 from macOS (bash 3.2, Google Cloud SDK 595.0.0, Chrome 158) and Windows 11, against one workspace and transit VPC. The first macOS run used an earlier `psc-browser-tunnel.sh` that connected with `gcloud compute ssh`; the second used the current version, which connects the way the Windows scripts do.
 
 ## Test environment
 
@@ -11,7 +11,7 @@ Tested on 2026-12-14 from macOS (bash 3.2, Google Cloud SDK 595.0.0, Chrome 158)
   - Private Google Access on the VM subnet, and no Cloud NAT.
 - **Organization policies in force:** no external IPs, Shielded VM required, and domain restricted sharing.
 
-## Results
+## macOS, first run (earlier version)
 
 | Step | Result |
 |---|---|
@@ -50,7 +50,34 @@ Tested on 2026-12-14 from Windows 11 (Windows PowerShell 5.1, OpenSSH for Window
 | `7-Remove-JumpVm.ps1` with `DRY_RUN=1` | Printed the deletes. The first run deleted the VM's known hosts file anyway; fixed, and the fix checked. |
 | `7-Remove-JumpVm.ps1 -Yes -RemoveKey` | Deleted the VM and the firewall rule (no other VM carried its tag), removed the VM's known hosts file, and took the key off OS Login. Afterwards the project listed neither, the OS Login profile no longer had the key, and the macOS test's VM and rule were still there. |
 
+## macOS, second run (current version)
+
+Same workspace and transit VPC, Python 3.14 as gcloud's Python. A new VM and firewall rule; the earlier ones had been deleted. This computer's local network has a site-to-site VPN to the transit VPC, its other traffic went through a VPN client, and its gcloud default project belongs to another organization.
+
+| Step | Result |
+|---|---|
+| Settings file | Read without sourcing it: inline comments, single and double quotes, a path with spaces, a CRLF line ending, and an indented line. Environment variables won over the file; an empty `OS_LOGIN_KEY_TTL` meant no expiry. |
+| `find-settings`, searching, with `--auto --save` | Checked gcloud, OpenSSH and Chrome, searched the account's 7 projects, and found the transit project's inbound endpoint (`ACCEPTED`). A project inside a VPC Service Controls perimeter was skipped. It chose the VM subnet over the endpoint's /28 and wrote the same values that had been set by hand, followed by the template's optional settings, commented out. |
+| `find-settings <transit project>` on existing files | With the hand-set file: nothing to change, nothing written. With a CRLF file holding an old `SUBNET` with an inline comment and a `ZONE` in the region: changed `SUBNET` and kept its comment, kept the `ZONE`, added the missing values, kept CRLF line endings, and saved the old file as `.bak`. |
+| `find-settings` answering at the prompts (pseudo-terminal) | Listed the three gcloud accounts with the active one marked, took the second, offered the endpoint's project for the VM, and wrote nothing when told no. |
+| `find-settings <project inside a perimeter>` | gcloud exits 0 when the perimeter refuses the list. The first version reported no endpoints; it now stops with gcloud's `prohibited by organization's policy` error. |
+| A command with no settings file, or with `CHANGE-ME` in a setting | Stopped with `No settings file at ...` or `Missing from ...: SUBNET`, and pointed to `find-settings` |
+| `up` with `DRY_RUN=1`, then `up` | The dry run printed the firewall rule and VM commands and created nothing. Then: APIs already on, so none were enabled; created the firewall rule and the VM with no external IP, with `enable-oslogin` and `enable-guest-attributes`. |
+| `test-firewall` | VM running, tag present, no firewall policies on the VPC. tcp:22 from IAP allowed by an existing rule, tcp:3389 by the new one, tcp:443 to the endpoint by the implied egress rule. The evaluation also gave the expected result for 20 made-up rule sets: tags, disabled rules, a deny tying an allow, partial ranges, port ranges, hierarchical and network policies in both enforcement orders, regional system policies after hierarchical ones, FQDN and network-context matches, and egress rules. |
+| `test-iam` | With simulated answers only, in nine cases: nothing missing; no roles, for all commands or only `check`, `tunnel` and `test-path`; no firewall rights; only the subnet; only the optional permissions; only IAP; an account from another organization; and a `429` that was retried. The fix code is ported line for line from the Windows script, and each case gave the roles that algorithm picks. Not run against Google; see [Not tested](#not-tested). |
+| `check` | The first run failed to add the key to OS Login (`does not have permission to access users instance`), because gcloud's default project was in another organization. The OS Login calls now name `PROJECT`, and the next run passed: key added with a one-day expiry, three host keys from guest attributes checked strictly, the three workspace names resolved to the endpoint IP, `psc` and `accounts` didn't resolve, and HTTPS returned 303 from the endpoint IP. |
+| `tunnel`, split mode | Proxy open. A Chrome window from the first run was still open on the tunnel's profile, with the same proxy settings, so Chrome reused it instead of starting. Through the proxy (`curl --socks5-hostname`): the workspace returned 303 to unified login on `accounts.gcp.databricks.com`, `dp-` 302, `psc-auth` 303, and `accounts.gcp.databricks.com` failed. Headless Chrome with the script's PAC file ended on the identity provider's sign-in page; with its `MODE=all` arguments, the redirect failed with `ERR_SOCKS_CONNECTION_FAILED`. |
+| `test-path` | This computer's DNS returned the endpoint IP for the workspace URL and the `dp-` URL (the `psc-auth` name got no answer), and it could reach the endpoint over the site-to-site VPN, which it reported. The tunnel's Chrome window had connections only to the proxy and to public addresses. The IAP connection went to a Google public address through the VPN client's interface. On the VM, both SSH sessions came from IAP's range, and two connections were open to the endpoint. |
+| `tunnel` again, and Ctrl-C | A second `tunnel` stopped with `port 1080 is already in use`. Ctrl-C, sent through a pseudo-terminal as a terminal sends it, closed the tunnel: the script exited with 130, and no `ssh` or IAP process was left. |
+| `down` with `DRY_RUN=1`, then `down --yes --remove-key` | The dry run printed the deletes and kept the known hosts file. Then it deleted the VM and the firewall rule (no other VM carried its tag), removed the known hosts file, and took the key off OS Login. Afterwards the project listed neither, and the profile no longer had the key. With a stand-in for gcloud: when listing the VMs failed, `down` kept the firewall rule with a warning and carried on; when another VM carried the tag, it kept the rule. |
+
 ## Not tested
+
+- `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
+- `test-iam` against Google (simulated answers only), and `down` keeping the firewall rule while another VM carries its tag (a stand-in for gcloud only)
+- `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects
+- A VM without host keys in its guest attributes, a fresh Chrome start by `tunnel`, and `rdp`
+- Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
 
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
