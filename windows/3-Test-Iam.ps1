@@ -17,12 +17,23 @@ $headers = @{ Authorization = "Bearer $("$token".Trim())" }
 
 function Test-Permissions([string]$Url, [string[]]$Permissions) {
   $body = @{ permissions = $Permissions } | ConvertTo-Json
-  try {
-    $r = Invoke-RestMethod -Method Post -Uri $Url -Headers $headers -ContentType 'application/json' -Body $body
-    return @($r.permissions)
-  } catch {
-    Write-Caution "testIamPermissions on $Url failed: $($_.Exception.Message)"
-    return $null
+  # Google rate-limits these calls now and then (429), for up to about a minute; wait and retry.
+  $waits = @(5, 10, 20, 30)
+  for ($attempt = 0; $attempt -le $waits.Count; $attempt++) {
+    try {
+      $r = Invoke-RestMethod -Method Post -Uri $Url -Headers $headers -ContentType 'application/json' -Body $body
+      return @($r.permissions)
+    } catch {
+      $code = 0
+      if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+      if ($code -eq 429 -and $attempt -lt $waits.Count) {
+        Write-Host "  (rate-limited by Google; retrying in $($waits[$attempt]) seconds)" -ForegroundColor DarkGray
+        Start-Sleep -Seconds $waits[$attempt]; continue
+      }
+      $detail = if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+      Write-Caution "testIamPermissions on $Url failed: $detail"
+      return $null
+    }
   }
 }
 
@@ -33,22 +44,25 @@ $vmProject = @(
   @{ P = 'compute.instances.setMetadata'; Role = 'roles/compute.instanceAdmin.v1'; For = '1-New-JumpVm' }
   @{ P = 'compute.instances.setTags'; Role = 'roles/compute.instanceAdmin.v1'; For = '1-New-JumpVm' }
   @{ P = 'compute.instances.setLabels'; Role = 'roles/compute.instanceAdmin.v1'; For = '1-New-JumpVm' }
-  @{ P = 'compute.instances.delete'; Role = 'roles/compute.instanceAdmin.v1'; For = '6-Remove-JumpVm' }
+  @{ P = 'compute.instances.delete'; Role = 'roles/compute.instanceAdmin.v1'; For = '7-Remove-JumpVm' }
   @{ P = 'serviceusage.services.list'; Role = 'roles/serviceusage.serviceUsageViewer'; For = '1-New-JumpVm (which APIs are on)' }
   @{ P = 'serviceusage.services.enable'; Role = 'roles/serviceusage.serviceUsageAdmin'; For = '1-New-JumpVm, only while an API is off'; Optional = $true }
-  @{ P = 'compute.instances.get'; Role = 'roles/compute.viewer'; For = '2-Test-Firewall, 4, 5' }
+  @{ P = 'compute.instances.get'; Role = 'roles/compute.viewer'; For = '2-Test-Firewall, 4 to 6' }
   @{ P = 'compute.instances.getEffectiveFirewalls'; Role = 'roles/compute.instanceAdmin.v1'; For = '2-Test-Firewall' }
-  @{ P = 'compute.instances.getGuestAttributes'; Role = 'roles/compute.instanceAdmin.v1'; For = '4, 5 (strict host key check)'; Optional = $true }
-  @{ P = 'iap.tunnelInstances.accessViaIAP'; Role = 'roles/iap.tunnelResourceAccessor'; For = '4-Test-Workspace, 5-Start-Tunnel' }
-  @{ P = 'compute.instances.osLogin|compute.instances.osAdminLogin'; Role = 'roles/compute.osLogin or roles/compute.osAdminLogin'; For = '4-Test-Workspace, 5-Start-Tunnel' }
+  @{ P = 'compute.instances.getGuestAttributes'; Role = 'roles/compute.instanceAdmin.v1'; For = '4 to 6 (strict host key check)'; Optional = $true }
+  @{ P = 'iap.tunnelInstances.accessViaIAP'; Role = 'roles/iap.tunnelResourceAccessor'; For = '4-Test-Workspace, 5-Start-Tunnel, 6' }
+  @{ P = 'compute.instances.osLogin|compute.instances.osAdminLogin'; Role = 'roles/compute.osLogin or roles/compute.osAdminLogin'; For = '4-Test-Workspace, 5-Start-Tunnel, 6' }
 )
 $networkProject = @(
   @{ P = 'compute.firewalls.get'; Role = 'roles/compute.securityAdmin'; For = '1-New-JumpVm (does the rule exist)' }
   @{ P = 'compute.firewalls.create'; Role = 'roles/compute.securityAdmin'; For = '1-New-JumpVm' }
   @{ P = 'compute.networks.updatePolicy'; Role = 'roles/compute.securityAdmin'; For = '1-New-JumpVm (firewall rule)' }
-  @{ P = 'compute.firewalls.delete'; Role = 'roles/compute.securityAdmin'; For = '6-Remove-JumpVm' }
+  @{ P = 'compute.firewalls.delete'; Role = 'roles/compute.securityAdmin'; For = '7-Remove-JumpVm' }
   @{ P = 'compute.networks.get'; Role = 'roles/compute.networkViewer'; For = '2-Test-Firewall' }
-  @{ P = 'compute.forwardingRules.list'; Role = 'roles/compute.networkViewer'; For = '1, 2 (PSC endpoint IPs)' }
+  @{ P = 'compute.forwardingRules.list'; Role = 'roles/compute.networkViewer'; For = '0, 1, 2 (PSC endpoints)' }
+  @{ P = 'compute.subnetworks.list'; Role = 'roles/compute.networkViewer'; For = '0-Find-Settings'; Optional = $true }
+  @{ P = 'dns.managedZones.list'; Role = 'roles/dns.reader'; For = '0-Find-Settings'; Optional = $true }
+  @{ P = 'dns.resourceRecordSets.list'; Role = 'roles/dns.reader'; For = '0-Find-Settings'; Optional = $true }
 )
 
 function Show-Group([string]$Title, [string]$Url, $Rows) {

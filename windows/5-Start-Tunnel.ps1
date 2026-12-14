@@ -51,9 +51,9 @@ function FindProxyForURL(url, host) {
 
 $tunnel = $null; $ssh = $null
 try {
-  $tunnel = Start-IapTunnel -RemotePort 22 -LocalPort ([int]$S['IAP_SSH_PORT'])
+  $tunnel = Start-IapTunnel -RemotePort 22
   Write-Step "SOCKS5 proxy on 127.0.0.1:$socks through $($S['VM_NAME']) (IAP); browser mode: $($S['MODE'])"
-  $sshArgs = Get-SshArgs $user $strict @('-N', '-D', "127.0.0.1:$socks", '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30')
+  $sshArgs = Get-SshArgs $user $strict $tunnel @('-N', '-D', "127.0.0.1:$socks", '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30')
   Write-Host ('+ ssh ' + (Format-Args $sshArgs)) -ForegroundColor DarkGray
   $ssh = Start-Process -FilePath (Get-Command ssh.exe -ErrorAction Stop).Source -ArgumentList (Format-Args $sshArgs) -NoNewWindow -PassThru
   for ($i = 0; $i -lt 60 -and -not (Test-LocalPort $socks); $i++) {
@@ -63,11 +63,11 @@ try {
   if (-not (Test-LocalPort $socks)) { throw "The proxy on port $socks didn't open" }
   Write-Ok "Proxy open on 127.0.0.1:$socks"
   if (-not $NoBrowser) { Start-TunnelChrome }
-  Write-Step 'Ctrl-C closes the tunnel'
+  Write-Step 'Ctrl-C closes the tunnel. To check the traffic path, run .\windows\6-Test-TrafficPath.ps1 in another window'
   Wait-Process -Id $ssh.Id
   Write-Caution "ssh exited with $($ssh.ExitCode)"
 } finally {
   Stop-ProcessTree $ssh
-  Stop-ProcessTree $tunnel
+  Stop-IapTunnel $tunnel
   Write-Step 'Tunnel closed'
 }

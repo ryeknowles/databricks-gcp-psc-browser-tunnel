@@ -1,4 +1,4 @@
-# Firewall evaluation for 2-Test-Firewall.ps1; dot-source it, don't run it.
+# Firewall evaluation for 2-Test-Firewall.ps1; dot-source it after PscTunnel.Common.ps1.
 #
 # Input: the JSON of `gcloud compute instances network-interfaces get-effective-firewalls`,
 # which lists the VPC firewall rules (firewalls) and the hierarchical and network firewall
@@ -44,13 +44,6 @@ function Test-PortMatch($Protocol, $Ports, [int]$Port) {
     elseif ([int]$p -eq $Port) { return $true }
   }
   return $false
-}
-
-function Get-Prop($Obj, [string]$Name) {
-  if ($null -eq $Obj) { return $null }
-  $p = $Obj.PSObject.Properties[$Name]
-  if ($p) { return $p.Value }
-  return $null
 }
 
 # VPC firewall rules that match the traffic, as candidates for Resolve-Candidates.

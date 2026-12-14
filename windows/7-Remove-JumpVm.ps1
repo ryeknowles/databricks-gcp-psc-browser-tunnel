@@ -1,8 +1,8 @@
-# Step 6: delete the jump VM, then the firewall rule unless another VM in the project
+# Step 7: delete the jump VM, then the firewall rule unless another VM in the project
 # still carries its network tag. gcloud asks before each delete unless you pass -Yes.
 #
-#   .\windows\6-Remove-JumpVm.ps1
-#   .\windows\6-Remove-JumpVm.ps1 -Yes -RemoveKey   # no prompts; also take the key off OS Login
+#   .\windows\7-Remove-JumpVm.ps1
+#   .\windows\7-Remove-JumpVm.ps1 -Yes -RemoveKey   # no prompts; also take the key off OS Login
 
 param([switch]$Yes, [switch]$RemoveKey)
 
