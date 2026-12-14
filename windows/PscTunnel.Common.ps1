@@ -8,7 +8,7 @@ $script:SettingNames = @(
   'PROJECT', 'NETWORK_PROJECT', 'REGION', 'WORKSPACE_REGION', 'ZONE', 'NETWORK', 'SUBNET', 'WORKSPACE_URL',
   'VM_NAME', 'MACHINE_TYPE', 'IMAGE_FAMILY', 'IMAGE_PROJECT', 'KMS_KEY', 'TAG', 'FW_RULE', 'LABELS',
   'SOCKS_PORT', 'RDP_PORT', 'MODE', 'CHROME_PROFILE_DIR', 'GCLOUD_ACCOUNT', 'DRY_RUN',
-  'SSH_KEY', 'OS_LOGIN_KEY_TTL'
+  'SSH_KEY', 'OS_LOGIN_KEY_TTL', 'AUTO_STOP'
 )
 $script:IapRange = '35.235.240.0/20'
 
@@ -48,6 +48,7 @@ function Read-PscSettings {
     DRY_RUN          = '0'
     SSH_KEY          = (Join-Path $HOME '.ssh\psc_jump')
     OS_LOGIN_KEY_TTL = '1d'
+    AUTO_STOP        = '0'
   }
   foreach ($k in $defaults.Keys) { if (-not $s[$k]) { $s[$k] = $defaults[$k] } }
   if (-not $s['CHROME_PROFILE_DIR']) {
@@ -111,8 +112,27 @@ function Invoke-GcloudChange {
   if ($LASTEXITCODE -ne 0) { throw "gcloud failed (exit $LASTEXITCODE)" }
 }
 
+# The account gcloud will use, read from its configuration files; asking gcloud takes
+# a couple of seconds, so it's the fallback.
+function Get-ActiveAccount {
+  if ($env:CLOUDSDK_CORE_ACCOUNT) { return $env:CLOUDSDK_CORE_ACCOUNT }
+  $dir = if ($env:CLOUDSDK_CONFIG) { $env:CLOUDSDK_CONFIG } else { Join-Path $env:APPDATA 'gcloud' }
+  $name = if ($env:CLOUDSDK_ACTIVE_CONFIG_NAME) { $env:CLOUDSDK_ACTIVE_CONFIG_NAME }
+    elseif (Test-Path -LiteralPath (Join-Path $dir 'active_config')) { (Get-Content -LiteralPath (Join-Path $dir 'active_config') -Raw).Trim() }
+    else { 'default' }
+  $file = Join-Path $dir "configurations\config_$name"
+  if (Test-Path -LiteralPath $file) {
+    $section = ''
+    foreach ($l in Get-Content -LiteralPath $file) {
+      if ($l -match '^\s*\[(.+)\]') { $section = $Matches[1] }
+      elseif ($section -eq 'core' -and $l -match '^\s*account\s*=\s*(\S+)') { return $Matches[1] }
+    }
+  }
+  return "$(Get-Gcloud config get-value account)".Trim()
+}
+
 function Show-Account {
-  $acct = Get-Gcloud config get-value account
+  $acct = Get-ActiveAccount
   if (-not $acct) { throw 'No active gcloud account; run: gcloud auth login' }
   Write-Step "gcloud account: $acct"
   return "$acct".Trim()
@@ -141,9 +161,10 @@ function Stop-ProcessTree($Process) {
 }
 
 # Forwards a free local port to the VM's <RemotePort> through IAP, in the background.
-# Returns the gcloud process and the port; stop it with Stop-IapTunnel.
+# Returns the gcloud process and the port; stop it with Stop-IapTunnel. -NoWait returns
+# while gcloud is still loading (a few seconds); Wait-IapTunnel waits for it.
 function Start-IapTunnel {
-  param([int]$RemotePort)
+  param([int]$RemotePort, [switch]$NoWait)
   $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
   $l.Start(); $port = $l.LocalEndpoint.Port; $l.Stop()
   $gcloudCmd = (Get-Command gcloud.cmd -ErrorAction Stop).Source
@@ -155,20 +176,51 @@ function Start-IapTunnel {
   Write-Host "+ gcloud $argLine" -ForegroundColor DarkGray
   $p = Start-Process -FilePath $gcloudCmd -ArgumentList $argLine -NoNewWindow -PassThru `
     -RedirectStandardOutput $out -RedirectStandardError $err
-  for ($i = 0; $i -lt 60; $i++) {
-    if (Test-LocalPort $port) { return [pscustomobject]@{ Process = $p; Port = $port } }
-    if ($p.HasExited) { break }
-    Start-Sleep -Seconds 1
+  $t = [pscustomobject]@{ Process = $p; Port = $port; ErrLog = $err; RemotePort = $RemotePort }
+  if (-not $NoWait) { Wait-IapTunnel $t }
+  return $t
+}
+
+function Wait-IapTunnel($Tunnel) {
+  for ($i = 0; $i -lt 120; $i++) {
+    if (Test-LocalPort $Tunnel.Port) { return }
+    if ($Tunnel.Process.HasExited) { break }
+    Start-Sleep -Milliseconds 500
   }
-  Stop-ProcessTree $p
-  $msg = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }
-  throw "The IAP tunnel to port $RemotePort didn't open. gcloud said:`n$msg"
+  Stop-ProcessTree $Tunnel.Process
+  $lines = if (Test-Path $Tunnel.ErrLog) { @(Get-Content $Tunnel.ErrLog | Where-Object { $_.Trim() }) } else { @() }
+  # gcloud's own error line is enough; 4003 means the VM's port 22 doesn't answer (yet).
+  $errLines = @($lines | Where-Object { $_ -match '^ERROR' })
+  $msg = if ($errLines) { $errLines -join "`n" } else { $lines -join "`n" }
+  throw "The IAP tunnel to port $($Tunnel.RemotePort) didn't open: $msg"
 }
 
 function Stop-IapTunnel($Tunnel) { if ($Tunnel) { Stop-ProcessTree $Tunnel.Process } }
 
-# Creates the SSH key if needed and adds it to your OS Login profile; returns your POSIX user name.
+function Get-StateDir {
+  $dir = Join-Path $HOME '.psc-browser-tunnel'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  return $dir
+}
+
+function ConvertFrom-Ttl([string]$Ttl) {
+  # gcloud durations such as 1d, 12h, 1h30m; $null when it can't tell.
+  if (-not $Ttl) { return $null }
+  $total = [TimeSpan]::Zero; $rest = $Ttl.ToLower()
+  foreach ($m in [regex]::Matches($rest, '(\d+)([dhms])')) {
+    $n = [int]$m.Groups[1].Value
+    $total += switch ($m.Groups[2].Value) { 'd' { [TimeSpan]::FromDays($n) } 'h' { [TimeSpan]::FromHours($n) } 'm' { [TimeSpan]::FromMinutes($n) } 's' { [TimeSpan]::FromSeconds($n) } }
+    $rest = $rest.Replace($m.Value, '')
+  }
+  if ($rest.Trim() -or $total -eq [TimeSpan]::Zero) { return $null }
+  return $total
+}
+
+# Creates the SSH key if needed and adds it to your OS Login profile; returns your POSIX user
+# name. The key is added again only when it has less than an hour left (or with -Force), which
+# saves two gcloud calls, about five seconds, on most runs.
 function Initialize-OsLoginKey {
+  param([switch]$Force)
   $key = $S['SSH_KEY']
   if (-not (Test-Path -LiteralPath $key)) {
     Write-Step "Creating SSH key $key"
@@ -176,34 +228,70 @@ function Initialize-OsLoginKey {
     & ssh-keygen -t ed25519 -f $key -C "psc-browser-tunnel"
     if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }
   }
+  $pub = (Get-Content -LiteralPath "$key.pub" -Raw).Trim()
+  $account = Get-ActiveAccount
+  $cacheFile = Join-Path (Get-StateDir) 'oslogin.json'
+  if (-not $Force -and (Test-Path -LiteralPath $cacheFile)) {
+    try {
+      $c = Get-Content -LiteralPath $cacheFile -Raw | ConvertFrom-Json
+      $left = if ($c.Expires) { [datetime]::Parse($c.Expires).ToUniversalTime() - [datetime]::UtcNow } else { [TimeSpan]::MaxValue }
+      if ($c.Account -eq $account -and $c.Key -eq $pub -and $c.User -and $left -gt [TimeSpan]::FromHours(1)) {
+        Write-Ok "OS Login key already in your profile (user $($c.User))"
+        return $c.User
+      }
+    } catch { }
+  }
   $ttlNote = if ($S['OS_LOGIN_KEY_TTL']) { ", expires in $($S['OS_LOGIN_KEY_TTL'])" } else { '' }
   Write-Step "Adding $key.pub to your OS Login profile$ttlNote"
-  $addArgs = @('compute', 'os-login', 'ssh-keys', 'add', "--key-file=$key.pub", '--format=none')
+  # --project: OS Login checks the call against a project, and gcloud's default one may be in
+  # another organization.
+  $addArgs = @('compute', 'os-login', 'ssh-keys', 'add', "--key-file=$key.pub", '--project', $S['PROJECT'], '--format=none')
   if ($S['OS_LOGIN_KEY_TTL']) { $addArgs += "--ttl=$($S['OS_LOGIN_KEY_TTL'])" }
   & gcloud @addArgs
   if ($LASTEXITCODE -ne 0) { throw 'Adding the key to OS Login failed' }
-  $osl = Get-GcloudJson compute os-login describe-profile
+  $osl = Get-GcloudJson compute os-login describe-profile --project $S['PROJECT']
   $user = @($osl.posixAccounts | Where-Object { $_.primary }) | Select-Object -First 1
   if (-not $user) { $user = @($osl.posixAccounts) | Select-Object -First 1 }
   if (-not $user) { throw 'Your OS Login profile has no POSIX account' }
+  $ttl = ConvertFrom-Ttl $S['OS_LOGIN_KEY_TTL']
+  $expires = if ($ttl) { ([datetime]::UtcNow + $ttl).ToString('o') } elseif ($S['OS_LOGIN_KEY_TTL']) { [datetime]::UtcNow.ToString('o') } else { $null }
+  @{ Account = $account; Key = $pub; User = $user.username; Expires = $expires } | ConvertTo-Json | Set-Content -LiteralPath $cacheFile -Encoding ASCII
   return $user.username
 }
 
 # Writes the VM's host keys, published as guest attributes, to a known_hosts file of
-# its own. Returns the StrictHostKeyChecking value to use.
+# its own. Returns the StrictHostKeyChecking value to use. -PreferCache uses the file
+# from an earlier run when there is one.
 function Initialize-KnownHosts {
-  $dir = Join-Path $HOME '.psc-browser-tunnel'
-  New-Item -ItemType Directory -Force $dir | Out-Null
-  $file = Join-Path $dir "known_hosts-$($S['VM_NAME'])"
+  param([switch]$PreferCache)
+  $file = Join-Path (Get-StateDir) "known_hosts-$($S['VM_NAME'])"
+  # The keys only change when the VM is created again; a failed connection fetches them again.
+  if ($PreferCache -and (Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length) {
+    Write-Ok 'Host keys from an earlier run; ssh checks them strictly'
+    return 'yes'
+  }
   $keys = Get-Gcloud compute instances get-guest-attributes $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] `
     --query-path=hostkeys/ '--format=value(key,value)'
+  if (-not $keys) {
+    # A VM that has just been created publishes its keys once the guest agent is up.
+    $vm = Get-GcloudJson compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT']
+    $ga = @(Get-Prop (Get-Prop $vm 'metadata') 'items' | Where-Object { $_.key -eq 'enable-guest-attributes' }) | Select-Object -First 1
+    if ($ga -and "$($ga.value)" -match '^(?i)true$') {
+      Write-Host '  (waiting for the VM to publish its host keys; it is still starting)' -ForegroundColor DarkGray
+      for ($i = 0; $i -lt 24 -and -not $keys; $i++) {
+        Start-Sleep 5
+        $keys = Get-Gcloud compute instances get-guest-attributes $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] `
+          --query-path=hostkeys/ '--format=value(key,value)'
+      }
+    }
+  }
   if ($keys) {
     $lines = @($keys | ForEach-Object { $k, $v = $_ -split "`t", 2; "$($S['VM_NAME']) $k $v" })
     [IO.File]::WriteAllLines($file, [string[]]$lines)
     Write-Ok "Host keys from the VM's guest attributes ($($lines.Count)); ssh checks them strictly"
     return 'yes'
   }
-  Write-Caution "The VM publishes no host keys (enable-guest-attributes isn't TRUE); ssh accepts the first key it sees"
+  Write-Caution "The VM publishes no host keys (enable-guest-attributes isn't TRUE, or the guest agent isn't running); ssh accepts the first key it sees"
   return 'accept-new'
 }
 
@@ -240,6 +328,89 @@ function Invoke-VmScript {
     if ($i -lt $Attempts) { Write-Caution "Attempt $i of $Attempts failed; the VM may still be starting. Retrying in 15 seconds"; Start-Sleep 15 }
   }
   return $rc
+}
+
+# The VM's status (RUNNING, TERMINATED, ...), or $null when it doesn't exist.
+function Get-VmStatus {
+  $st = Get-Gcloud compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] '--format=value(status)'
+  if ($st) { return "$st".Trim() } else { return $null }
+}
+
+# Starts the VM if it's stopped or suspended, and waits until it runs. Returns $true if it
+# had to start it.
+function Start-JumpVm {
+  $st = Get-VmStatus
+  if (-not $st) { throw "VM $($S['VM_NAME']) doesn't exist in $($S['PROJECT']), $($S['ZONE']). Create it with .\psc.cmd setup or .\windows\1-New-JumpVm.ps1" }
+  if ($st -eq 'RUNNING') { return $false }
+  if ($st -in 'TERMINATED', 'STOPPED') {
+    Write-Step "Starting $($S['VM_NAME']) (it was stopped)"
+    Invoke-GcloudChange compute instances start $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] --quiet
+  } elseif ($st -eq 'SUSPENDED') {
+    Write-Step "Resuming $($S['VM_NAME'])"
+    Invoke-GcloudChange compute instances resume $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] --quiet
+  } else {
+    Write-Step "$($S['VM_NAME']) is $st; waiting for it to run"
+    for ($i = 0; $i -lt 40 -and (Get-VmStatus) -ne 'RUNNING'; $i++) { Start-Sleep 3 }
+  }
+  return $true
+}
+
+# The tunnel that 5-Start-Tunnel.ps1 keeps open, from its state file; $null when there's
+# none (a file left by a tunnel that's gone is removed).
+function Get-TunnelStateFile { Join-Path (Get-StateDir) "tunnel-$($S['VM_NAME']).json" }
+function Get-TunnelState {
+  $f = Get-TunnelStateFile
+  if (-not (Test-Path -LiteralPath $f)) { return $null }
+  try { $st = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json } catch { $st = $null }
+  $host_ = if ($st) { Get-Process -Id $st.HostPid -ErrorAction SilentlyContinue }
+  if (-not $host_ -or $host_.StartTime.ToString('o') -ne $st.HostStarted) {
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    return $null
+  }
+  return $st
+}
+
+# The main process of the Chrome that uses the tunnel's profile, if it's running.
+function Get-TunnelChrome {
+  $dir = $S['CHROME_PROFILE_DIR']
+  @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($dir) -and $_.CommandLine -notmatch '--type=' })
+}
+
+# Sets KEY=value lines in the settings file. Other lines, comments and line endings stay;
+# a commented-out "# KEY=" line is used for a key that isn't set; the old file is kept as
+# .bak. A new file gets the template's optional settings, commented out.
+function Write-SettingsFile {
+  param([System.Collections.IDictionary]$Values, [string]$Header)
+  $target = $S['CONFIG_FILE']
+  if (Test-Path -LiteralPath $target) {
+    $raw = [IO.File]::ReadAllText($target)
+    $nl = if ($raw -match "`r`n") { "`r`n" } else { "`n" }
+    Copy-Item -LiteralPath $target "$target.bak" -Force
+    $lines = New-Object System.Collections.Generic.List[string]
+    @(Get-Content -LiteralPath $target) | ForEach-Object { $lines.Add($_) }
+    foreach ($k in $Values.Keys) {
+      $at = -1
+      for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*$k=") { $at = $i; break } }
+      if ($at -lt 0) { for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*#\s*$k=") { $at = $i; break } } }
+      $comment = if ($at -ge 0 -and $lines[$at] -match '\S(\s+#.*)$') { $Matches[1] } else { '' }
+      if ($at -ge 0) { $lines[$at] = "$k=$($Values[$k])$comment" } else { $lines.Add("$k=$($Values[$k])") }
+    }
+    [IO.File]::WriteAllText($target, (($lines -join $nl) + $nl))
+    Write-Ok "Updated $target (the old file is $target.bak)"
+  } else {
+    $lines = @()
+    if ($Header) { $lines += $Header }
+    $lines += @($Values.Keys | ForEach-Object { "$_=$($Values[$_])" })
+    $example = Join-Path (Split-Path $PSScriptRoot -Parent) 'psc-browser-tunnel.env.example'
+    if (Test-Path -LiteralPath $example) {
+      $tmpl = @(Get-Content -LiteralPath $example)
+      $from = [array]::IndexOf($tmpl, '# Optional')
+      if ($from -ge 0) { $lines += @('') + @($tmpl[$from..($tmpl.Count - 1)] | Where-Object { $_ -notmatch "^#\s*($(@($Values.Keys) -join '|'))=" }) }
+    }
+    [IO.File]::WriteAllLines($target, [string[]]$lines)
+    Write-Ok "Wrote $target"
+  }
 }
 
 $S = Read-PscSettings

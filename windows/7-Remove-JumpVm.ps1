@@ -36,7 +36,9 @@ if (Test-Path -LiteralPath $kh) {
 }
 
 if ($RemoveKey -and (Test-Path -LiteralPath "$($S['SSH_KEY']).pub")) {
-  Invoke-GcloudChange compute os-login ssh-keys remove "--key-file=$($S['SSH_KEY']).pub"
+  Invoke-GcloudChange compute os-login ssh-keys remove "--key-file=$($S['SSH_KEY']).pub" --project $S['PROJECT']
+  # The next run adds the key again instead of trusting the record of an earlier add.
+  if ($S['DRY_RUN'] -ne '1') { Remove-Item -LiteralPath (Join-Path (Get-StateDir) 'oslogin.json') -Force -ErrorAction SilentlyContinue }
 } elseif ($S['OS_LOGIN_KEY_TTL']) {
   Write-Ok "The OS Login key expires on its own (OS_LOGIN_KEY_TTL=$($S['OS_LOGIN_KEY_TTL'])); -RemoveKey takes it off now"
 }

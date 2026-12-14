@@ -71,6 +71,25 @@ Same workspace and transit VPC, Python 3.14 as gcloud's Python. A new VM and fir
 | `tunnel` again, and Ctrl-C | A second `tunnel` stopped with `port 1080 is already in use`. Ctrl-C, sent through a pseudo-terminal as a terminal sends it, closed the tunnel: the script exited with 130, and no `ssh` or IAP process was left. |
 | `down` with `DRY_RUN=1`, then `down --yes --remove-key` | The dry run printed the deletes and kept the known hosts file. Then it deleted the VM and the firewall rule (no other VM carried its tag), removed the known hosts file, and took the key off OS Login. Afterwards the project listed neither, and the profile no longer had the key. With a stand-in for gcloud: when listing the VMs failed, `down` kept the firewall rule with a warning and carried on; when another VM carried the tag, it kept the rule. |
 
+## Windows: `psc.cmd` and the daily-use changes
+
+Tested on 2026-12-14 with a fresh test VM and firewall rule of their own, removed afterwards.
+
+| Step | Result |
+|---|---|
+| `psc.cmd help`, `status`, `stop`, an unknown command | Help printed; `status` showed the settings, that the VM didn't exist, and no tunnel, in 2 seconds; `stop` said no tunnel was open. Exit codes 0, 0, 0 and 1. |
+| `psc.cmd start` with no VM | Stopped with `VM psc-jump-win doesn't exist ... Create it with .\psc.cmd setup`, exit 1. The first version returned the step's output as its exit code and printed nothing; fixed by running each step with `Start-Process -Wait`. |
+| `psc.cmd setup <project> -Project <project>`, every prompt at its default | Found the settings (nothing to change), passed the roles check, created the firewall rule and the VM, passed the firewall check, and the workspace check after one retry while sshd started. Created the Desktop and Start menu shortcuts (powershell.exe running `5-Start-Tunnel.ps1 -PauseOnError`, with Chrome's icon), then opened the tunnel and Chrome. The workspace check ran before the new VM had published its host keys, so ssh fell back to trusting the first key; the scripts now wait for the keys (below). |
+| Host keys of a brand-new VM | VM deleted and created again, then `4-Test-Workspace.ps1` at once: it waited for the guest attributes, then checked the key strictly. 115 seconds from create to a passing check. |
+| Starting again while the tunnel is open | Said the tunnel was already open, in 1.3 seconds, and opened nothing else (`-NoBrowser`). |
+| A dropped connection | Killed the tunnel's `ssh`. Within 3 seconds the script said the connection dropped, opened a new IAP tunnel and ssh, and said `Reconnected`; the workspace answered 303 through the proxy again. The exit code in the message was empty (a PowerShell process-object quirk); fixed. |
+| `psc.cmd stop`, with `AUTO_STOP=1` | The tunnel closed through its stop file, with no `ssh` or IAP process left and port 1080 free. The VM reached `TERMINATED` about 40 seconds later. |
+| Opening from a stopped VM | The first version failed: gcloud's IAP tunnel tests port 22 when it starts and quits while sshd is still starting (4003), and that error skipped the retries. Fixed. Then 47 seconds from launch to an open proxy, of which about 25 were the VM starting; the retry wait is now 5 seconds instead of 10. |
+| Opening with the VM running | From launch to an open proxy, three rounds each: 8.4 to 8.7 seconds with the scripts before these changes, 3.5 seconds after. The difference: the OS Login key isn't added again while it has more than an hour left, the host keys come from the earlier run, the account is read from gcloud's configuration file, and gcloud's IAP tunnel loads while the VM's status is read. |
+| Closing the tunnel's Chrome window | The tunnel closed 9 seconds later, then the VM stopped (`AUTO_STOP=1`). The other Chrome windows on the computer were left alone. |
+| Matching the bash script's later fixes | The OS Login calls now name `PROJECT`: adding a temporary key with `-Force`, reading the POSIX user, and removing the key all passed. `0-Find-Settings.ps1` on the dev project still listed the back-end pair as back end and the front-end endpoint as inbound, now going by the attachment's name, so `regional-plproxy-...` endpoints are kept out. |
+| `7-Remove-JumpVm.ps1 -Yes -RemoveKey` through `psc.cmd remove` | Deleted the VM and the rule and took the key off OS Login. It left the record that the key had been added, so the next run would have skipped adding it and needed a retry; it now deletes that record too. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -78,6 +97,8 @@ Same workspace and transit VPC, Python 3.14 as gcloud's Python. A new VM and fir
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects
 - A VM without host keys in its guest attributes, a fresh Chrome start by `tunnel`, and `rdp`
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
+- Double-clicking `psc.cmd` and the shortcut (their command lines were run from PowerShell instead), and Ctrl-C in the tunnel's window
+- A real sleep or network change (a dropped connection was simulated by ending `ssh`)
 
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs

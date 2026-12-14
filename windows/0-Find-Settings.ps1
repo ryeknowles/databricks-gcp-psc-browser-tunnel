@@ -83,12 +83,15 @@ function Get-Endpoints([string]$InProject) {
   # app and REST API) and ngrok-... (the secure cluster connectivity relay). An inbound
   # endpoint goes to plproxy alone. A back-end setup has an endpoint to each, in the
   # workspace's VPC, so a plproxy endpoint on a network that also has an ngrok one is
-  # taken for the back-end REST API endpoint.
-  $relayNets = @($eps | Where-Object { $_.target -like '*ngrok*' } | ForEach-Object { $_.network })
+  # taken for the back-end REST API endpoint. regional-plproxy-... endpoints aren't for the browser.
+  $att = { param($x) $x.target -replace '^.*/', '' }
+  $relayNets = @($eps | Where-Object { (& $att $_) -like 'ngrok*' } | ForEach-Object { $_.network })
   foreach ($e in $eps) {
-    $kind = if ($e.target -like '*ngrok*') { 'back end (relay)' }
-      elseif ($e.target -like '*plproxy*' -and $relayNets -contains $e.network) { 'back end (REST API)' }
-      elseif ($e.target -like '*plproxy*') { 'inbound' }
+    $a = & $att $e
+    $kind = if ($a -like 'ngrok*') { 'back end (relay)' }
+      elseif ($a -like 'regional-plproxy*') { 'regional (not for the browser)' }
+      elseif ($a -like 'plproxy*' -and $relayNets -contains $e.network) { 'back end (REST API)' }
+      elseif ($a -like 'plproxy*') { 'inbound' }
       else { 'other' }
     [pscustomobject]@{
       Project = $InProject; Name = $e.name; Region = ($e.region -replace '^.*/', ''); IP = $e.IPAddress
@@ -201,8 +204,6 @@ if ($Project -ne $NetworkProject -and -not (Get-Gcloud projects describe $Projec
 $fileValues = @{}
 $target = $S['CONFIG_FILE']
 $existing = if (Test-Path -LiteralPath $target) { @(Get-Content -LiteralPath $target) } else { @() }
-# Keep the file's line endings; a new file gets Windows ones.
-$nl = if ($existing -and ([IO.File]::ReadAllText($target) -notmatch "`r`n")) { "`n" } else { "`r`n" }
 foreach ($line in $existing) {
   if ($line -match '^\s*([A-Z_][A-Z0-9_]*)=(.*)$') { $fileValues[$Matches[1]] = (($Matches[2] -replace '\s+#.*$', '').Trim()).Trim('"', "'") }
 }
@@ -236,30 +237,5 @@ if (-not ($Save -or (Read-YesNo "Write them to $target?"))) {
   exit 0
 }
 
-if ($existing) {
-  # Change only these keys, keep everything else, including inline comments.
-  Copy-Item -LiteralPath $target "$target.bak" -Force
-  $lines = New-Object System.Collections.Generic.List[string]
-  $existing | ForEach-Object { $lines.Add($_) }
-  foreach ($k in $new.Keys) {
-    $at = -1
-    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*$k=") { $at = $i; break } }
-    if ($at -lt 0) { for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*#\s*$k=") { $at = $i; break } } }
-    $comment = if ($at -ge 0 -and $lines[$at] -match '\S(\s+#.*)$') { $Matches[1] } else { '' }
-    if ($at -ge 0) { $lines[$at] = "$k=$($new[$k])$comment" } else { $lines.Add("$k=$($new[$k])") }
-  }
-  [IO.File]::WriteAllText($target, (($lines -join $nl) + $nl))
-  Write-Ok "Updated $target (the old file is $target.bak)"
-} else {
-  # A new file: these values, then the optional settings from the template, commented out.
-  $lines = @("# Written by windows\0-Find-Settings.ps1 on $(Get-Date -Format yyyy-MM-dd).") + @($new.Keys | ForEach-Object { "$_=$($new[$_])" })
-  $example = Join-Path (Split-Path $PSScriptRoot -Parent) 'psc-browser-tunnel.env.example'
-  if (Test-Path -LiteralPath $example) {
-    $tmpl = @(Get-Content -LiteralPath $example)
-    $from = [array]::IndexOf($tmpl, '# Optional')
-    if ($from -ge 0) { $lines += @('') + @($tmpl[$from..($tmpl.Count - 1)] | Where-Object { $_ -notmatch "^#\s*($(@($new.Keys) -join '|'))=" }) }
-  }
-  [IO.File]::WriteAllLines($target, [string[]]$lines)
-  Write-Ok "Wrote $target"
-}
+Write-SettingsFile -Values $new -Header "# Written by windows\0-Find-Settings.ps1 on $(Get-Date -Format yyyy-MM-dd)."
 Write-Step $next
