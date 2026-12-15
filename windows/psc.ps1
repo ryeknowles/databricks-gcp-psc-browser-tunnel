@@ -96,6 +96,7 @@ function Stop-Tunnel {
     Write-Caution "It didn't answer; ending process $($t.HostPid) and what it started"
     & taskkill.exe /PID $t.HostPid /T /F 2>$null | Out-Null
     Remove-Item -LiteralPath $file, "$file.stop" -Force -ErrorAction SilentlyContinue
+    Close-TunnelChrome
   }
   Write-Ok 'Tunnel closed'
 }

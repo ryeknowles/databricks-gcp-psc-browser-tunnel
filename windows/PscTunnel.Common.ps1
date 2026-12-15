@@ -434,6 +434,25 @@ function Get-TunnelChrome {
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($dir) -and $_.CommandLine -notmatch '--type=' })
 }
 
+# Closes the tunnel's Chrome, whose proxy is gone once the tunnel closes. Its windows are
+# closed one at a time, as their close buttons do (taskkill without /F reported success and
+# left Chrome running); whatever is left after 10 seconds is ended.
+function Close-TunnelChrome {
+  if (-not @(Get-TunnelChrome).Count) { return }
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    $main = @(Get-TunnelChrome)
+    if (-not $main.Count) { break }
+    foreach ($m in $main) {
+      $p = Get-Process -Id $m.ProcessId -ErrorAction SilentlyContinue
+      if ($p -and $p.MainWindowHandle -ne 0) { [void]$p.CloseMainWindow() }
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  foreach ($m in @(Get-TunnelChrome)) { & taskkill.exe /PID $m.ProcessId /T /F 2>$null | Out-Null }
+  Write-Step "Closed the tunnel's Chrome"
+}
+
 # Sets KEY=value lines in the settings file. Other lines, comments and line endings stay;
 # a commented-out "# KEY=" line is used for a key that isn't set; the old file is kept as
 # .bak. A new file gets the template's optional settings, commented out.

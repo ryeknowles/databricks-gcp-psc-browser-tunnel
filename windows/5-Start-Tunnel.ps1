@@ -150,7 +150,7 @@ try {
   Stop-ProcessTree $ssh
   Stop-IapTunnel $tunnel
   if ($stateFile -and $opened) { Remove-Item -LiteralPath $stateFile, $stopFlag -Force -ErrorAction SilentlyContinue }
-  if ($opened) { Write-Step 'Tunnel closed' }
+  if ($opened) { Write-Step 'Tunnel closed'; Close-TunnelChrome }
   if ($stopVm) {
     # --async returns at once; the VM stops in the background and starts again next time.
     Write-Step "Stopping $($S['VM_NAME']) (AUTO_STOP=1); it starts again the next time you open the tunnel"

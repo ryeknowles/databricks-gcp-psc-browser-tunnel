@@ -121,6 +121,7 @@ Tested on 2026-12-14 from Windows 11 against the same workspace and transit VPC,
 | `2-Test-Firewall.ps1` | Same verdicts as before: tcp:22 and tcp:3389 from IAP allowed by the test rule, tcp:443 to the endpoint by the implied egress rule. The VPC has no firewall policies, so the system-policy and network-context changes weren't exercised (see [Not tested](#not-tested)). |
 | `6-Test-TrafficPath.ps1` | With three connections held open through the proxy to the workspace, the VM side counted 3 connections to the endpoint. |
 | Reopening right after an `AUTO_STOP` close | The first close stopped the VM; reopening at once found it `STOPPING`, waited, started it once it was `TERMINATED`, and opened the proxy 117 seconds after launch, after two retries while sshd started. The workspace answered 303. Before this, `5-Start-Tunnel.ps1` waited for `RUNNING`, which a stopping VM never reaches (the bash fix, ported). |
+| Closing the tunnel's Chrome when the tunnel closes | With a three-window Chrome on a fresh profile, `Close-TunnelChrome` closed every window in about 2 seconds and Chrome recorded a normal exit, so it won't offer to restore pages. The first version sent `taskkill` without `/F`, which reported success and left Chrome running, so the forced end after 10 seconds did the work; it now closes the windows one at a time. Then a tunnel with two Chrome windows (the second from running `psc.cmd start` again): `psc.cmd stop` closed the tunnel and both windows in 2.3 seconds, with no tunnel process left and the other Chrome windows on the computer left alone. Closing the tunnel's Chrome window still closed the tunnel, 6.9 seconds later. |
 | New key | With no SSH key yet, `ssh-keygen` asks for a passphrase, as in the bash script. An automated run with no console waits there; the test created the key beforehand. |
 
 ## Not tested
@@ -133,6 +134,7 @@ Tested on 2026-12-14 from Windows 11 against the same workspace and transit VPC,
 - Double-clicking `psc.cmd` and the shortcut (their command lines were run from PowerShell instead), and Ctrl-C in the tunnel's window
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
 - `psc.sh setup` with the real `test-iam` (a stand-in was used), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
+- `close_tunnel_chrome` in `psc-browser-tunnel.sh`, which quits the tunnel's Chrome when the tunnel closes (written on Windows, where the same change in the PowerShell scripts was tested)
 - On macOS: Cmd-Q and closing the window (the test sent SIGTERM), closing the Terminal window during a tunnel, and reopening right after an `AUTO_STOP` close against a real VM
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 

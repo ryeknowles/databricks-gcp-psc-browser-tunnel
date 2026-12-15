@@ -99,7 +99,7 @@ Sign in to the workspace in the Chrome window that opens.
 
 Double-click the shortcut, or run `./psc.sh`. On macOS, the shortcut is `Databricks via <VM_NAME>.command` on the Desktop, which opens Terminal, plus an app of the same name in `~/Applications` that Spotlight can find. On Linux, it's a `.desktop` entry in the applications menu and on the Desktop. The proxy opens in about 2 to 3 seconds when the VM is running, or about 40 to 50 seconds when it has to start the VM first (macOS test), and Chrome then opens on the workspace. Then:
 
-- On macOS, closing the window leaves Chrome running, so quit the tunnel's Chrome (Cmd-Q) to close the tunnel. On Linux, Chrome normally exits when its last window closes, and that closes the tunnel (not tested on Linux). Ctrl-C in the terminal and `./psc.sh stop` from another one also close the tunnel.
+- On macOS, closing the window leaves Chrome running, so quit the tunnel's Chrome (Cmd-Q) to close the tunnel. On Linux, Chrome normally exits when its last window closes, and that closes the tunnel (not tested on Linux). Ctrl-C in the terminal and `./psc.sh stop` from another one also close the tunnel, and then quit the tunnel's Chrome, whose proxy is gone (not tested on macOS or Linux).
 - If the connection drops, the tunnel reconnects by itself (tested by ending its `ssh`; a real sleep or network change wasn't tested on macOS).
 - Running it again while the tunnel is open just opens another Chrome window.
 
@@ -109,7 +109,7 @@ With `AUTO_STOP=1`, the tunnel stops the VM when it closes and starts it again t
 |---|---|
 | `./psc.sh setup` | The first run, above. Safe to run again: it keeps what's already there. |
 | `./psc.sh` or `./psc.sh start` | Opens the tunnel and Chrome (setup, when there are no settings yet). `--no-browser` opens only the proxy; `--keep-vm` leaves the VM running when `AUTO_STOP=1`. |
-| `./psc.sh stop` | Closes the tunnel that's open in another terminal. |
+| `./psc.sh stop` | Closes the tunnel that's open in another terminal, and the tunnel's Chrome. |
 | `./psc.sh status` | The settings file, the workspace, whether the VM is running, and whether the tunnel and its Chrome are open. |
 | `./psc.sh check` | The firewall, roles and workspace checks. |
 | `./psc.sh path` | While the tunnel is open: where the traffic goes (`test-path`). |
@@ -274,7 +274,7 @@ Sign in to the workspace in the Chrome window that opens.
 
 Double-click the shortcut, or run `.\psc.cmd`. The shortcut is `Databricks via <VM_NAME>` on the Desktop and in the Start menu, which opens PowerShell. The proxy opens in about 3 to 4 seconds when the VM is running, or about 45 seconds when it has to start the VM first, and about 2 minutes right after an `AUTO_STOP` close, while the VM is still stopping (Windows test). Chrome then opens on the workspace. Then:
 
-- Closing that Chrome window closes the tunnel. So do Ctrl-C in the PowerShell window and `.\psc.cmd stop` from another one. You can minimize the PowerShell window.
+- Closing that Chrome window closes the tunnel. So do Ctrl-C in the PowerShell window and `.\psc.cmd stop` from another one, and they close the tunnel's Chrome windows too, since their proxy is gone. You can minimize the PowerShell window.
 - If the connection drops, the tunnel reconnects by itself (tested by ending its `ssh`; a real sleep or network change wasn't tested on Windows).
 - Running it again while the tunnel is open just opens another Chrome window.
 
@@ -284,7 +284,7 @@ The VM costs about $13 a month while it runs (an `e2-small` in `us-central1`, at
 |---|---|
 | `.\psc.cmd setup` | The first run, above. Safe to run again: it keeps what's already there. |
 | `.\psc.cmd` or `.\psc.cmd start` | Opens the tunnel and Chrome (setup, when there are no settings yet). `-NoBrowser` opens only the proxy; `-KeepVm` leaves the VM running when `AUTO_STOP=1`. |
-| `.\psc.cmd stop` | Closes the tunnel that's open in another window. |
+| `.\psc.cmd stop` | Closes the tunnel that's open in another window, and the tunnel's Chrome. |
 | `.\psc.cmd status` | The settings file, the workspace, whether the VM is running, and whether the tunnel and its Chrome are open. |
 | `.\psc.cmd check` | The firewall, roles and workspace checks. |
 | `.\psc.cmd path` | While the tunnel is open: where the traffic goes (`6-Test-TrafficPath.ps1`). |

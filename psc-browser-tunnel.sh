@@ -246,6 +246,7 @@ cleanup() {
   stop_ssh
   stop_iap
   [ "$TUNNEL_OPENED" = 1 ] && rm -f "$TUNNEL_STATE" "$TUNNEL_STATE.stop"
+  [ "$TUNNEL_OPENED" = 1 ] && close_tunnel_chrome
   if [ "$STOP_VM" = 1 ]; then
     # --async returns at once; the VM stops in the background and starts again next time.
     gcloud compute instances stop "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --async --quiet >/dev/null 2>&1
@@ -496,6 +497,17 @@ tunnel_chrome_pid() {
     $0 ~ /--type=/ { next }
     found { next }
     { i = index($0, d); if (!i) next; c = substr($0, i + length(d), 1); if (c == "" || c == " ") { print $1; found = 1 } }'
+}
+
+# Closes the tunnel's Chrome, whose proxy is gone once the tunnel closes: SIGTERM, which
+# Chrome takes as a normal quit, then SIGKILL if it's still running after 5 seconds.
+close_tunnel_chrome() {
+  local pid i
+  pid=$(tunnel_chrome_pid)
+  [ -n "$pid" ] || return 0
+  kill "$pid" 2>/dev/null || return 0
+  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.5; done
+  kill -9 "$pid" 2>/dev/null || true
 }
 
 # Asks a question with a default answer; the default when there's no terminal.
@@ -890,6 +902,7 @@ cmd_stop() {
     pkill -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
     rm -f "$TUNNEL_STATE" "$TUNNEL_STATE.stop"
+    close_tunnel_chrome
   fi
   ok "Tunnel closed"
 }
