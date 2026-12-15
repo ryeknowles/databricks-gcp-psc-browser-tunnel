@@ -30,18 +30,10 @@ Both connect the same way and read the same settings file. The VM needs no exter
 
 ## How it works
 
-```
-Chrome on your computer
-  │  SOCKS5 proxy on 127.0.0.1:1080 (the hostname is sent unresolved)
-  ▼
-ssh -D (SSH dynamic forwarding) over an IAP TCP tunnel to the VM's port 22
-  │  IAP TCP forwarding from 35.235.240.0/20 to port 22
-  ▼
-Jump VM in the transit VPC (no external IP)
-  │  resolves the workspace names through the VPC's Cloud DNS private zone
-  ▼
-Inbound PSC endpoint  ──▶  Databricks workspace
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg">
+  <img src="docs/how-it-works.svg" width="960" alt="Chrome sends the workspace names to ssh -D on 127.0.0.1:1080; ssh goes through a gcloud IAP tunnel over HTTPS to Identity-Aware Proxy, which forwards TCP 22 from 35.235.240.0/20 to the jump VM in the transit VPC. The VM looks the names up in the Cloud DNS private zone and connects over HTTPS to the inbound PSC endpoint, which Private Service Connect carries to the Databricks workspace.">
+</picture>
 
 Chrome hands the hostname to the SOCKS5 proxy without resolving it locally (tested with Chrome 158; see [TESTING.md](TESTING.md)), so the names are resolved on the VM. The VM gets the inbound endpoint's IP from the transit VPC's private zone and connects there.
 

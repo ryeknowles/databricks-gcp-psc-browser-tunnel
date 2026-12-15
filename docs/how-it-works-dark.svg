@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="990" viewBox="0 0 960 990" role="img" aria-labelledby="title desc">
+<title id="title">How the tunnel reaches the workspace</title>
+<desc id="desc">Chrome on your computer sends the workspace names, unresolved, to a SOCKS5 proxy on 127.0.0.1:1080 run by ssh -D. ssh connects through a gcloud IAP TCP tunnel over HTTPS to Identity-Aware Proxy, which forwards TCP port 22 from 35.235.240.0/20 to a jump VM with no external IP in the transit VPC. The VM looks the names up in the Cloud DNS private zone for gcp.databricks.com, which points them to the inbound PSC endpoint, and connects to it over HTTPS; Private Service Connect carries the traffic to the Databricks workspace.</desc>
+<defs>
+<marker id="arrow-path" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4493f8"/></marker>
+<marker id="arrow-lookup" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ab7df8"/></marker>
+<filter id="shadow" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#000000" flood-opacity="0.35"/></filter>
+</defs>
+<g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<rect x="20" y="20" width="920" height="162" rx="14" fill="#151b23" stroke="#3d444d" stroke-dasharray="6 5"/>
+<text x="38" y="46" font-size="12" font-weight="700" letter-spacing="1.2" fill="#9198a1">YOUR COMPUTER</text>
+<rect x="650" y="242" width="290" height="162" rx="14" fill="#151b23" stroke="#3d444d" stroke-dasharray="6 5"/>
+<text x="668" y="268" font-size="12" font-weight="700" letter-spacing="1.2" fill="#4493f8">GOOGLE CLOUD</text>
+<rect x="335" y="464" width="605" height="302" rx="14" fill="#151b23" stroke="#3d444d" stroke-dasharray="6 5"/>
+<text x="353" y="490" font-size="12" font-weight="700" letter-spacing="1.2" fill="#3fb950">TRANSIT VPC  &#183;  YOUR PROJECT</text>
+<rect x="335" y="800" width="290" height="162" rx="14" fill="#151b23" stroke="#3d444d" stroke-dasharray="6 5"/>
+<text x="353" y="826" font-size="12" font-weight="700" letter-spacing="1.2" fill="#db6d28">DATABRICKS</text>
+<g filter="url(#shadow)"><rect x="40" y="66" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="40" y="80" width="4" height="68" rx="2" fill="#9198a1"/>
+<text x="60" y="98" font-size="15.5" font-weight="600" fill="#f0f6fc">Chrome</text>
+<text x="60" y="122" font-size="13" fill="#9198a1">Its own profile; sends the</text>
+<text x="60" y="141" font-size="13" fill="#9198a1">workspace names unresolved</text>
+<g filter="url(#shadow)"><rect x="355" y="66" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="355" y="80" width="4" height="68" rx="2" fill="#9198a1"/>
+<text x="375" y="98" font-size="15.5" font-weight="600" fill="#f0f6fc" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">ssh -D</text>
+<text x="375" y="122" font-size="13" fill="#9198a1">SOCKS5 proxy on</text>
+<text x="375" y="141" font-size="13" fill="#9198a1">127.0.0.1:1080</text>
+<g filter="url(#shadow)"><rect x="670" y="66" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="670" y="80" width="4" height="68" rx="2" fill="#9198a1"/>
+<text x="690" y="98" font-size="15.5" font-weight="600" fill="#f0f6fc">gcloud IAP tunnel</text>
+<text x="690" y="122" font-size="13" fill="#9198a1">start-iap-tunnel to the</text>
+<text x="690" y="141" font-size="13" fill="#9198a1">VM's port 22</text>
+<g filter="url(#shadow)"><rect x="670" y="288" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="670" y="302" width="4" height="68" rx="2" fill="#4493f8"/>
+<text x="690" y="320" font-size="15.5" font-weight="600" fill="#f0f6fc">Identity-Aware Proxy</text>
+<text x="690" y="344" font-size="13" fill="#9198a1">TCP forwarding; checks your</text>
+<text x="690" y="363" font-size="13" fill="#9198a1">IAM roles</text>
+<g filter="url(#shadow)"><rect x="670" y="510" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="670" y="524" width="4" height="68" rx="2" fill="#3fb950"/>
+<text x="690" y="542" font-size="15.5" font-weight="600" fill="#f0f6fc">Jump VM</text>
+<text x="690" y="566" font-size="13" fill="#9198a1">No external IP; OS Login</text>
+<text x="690" y="585" font-size="13" fill="#9198a1">and a key of its own</text>
+<g filter="url(#shadow)"><rect x="670" y="650" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="670" y="664" width="4" height="68" rx="2" fill="#3fb950"/>
+<text x="690" y="682" font-size="15.5" font-weight="600" fill="#f0f6fc">Cloud DNS private zone</text>
+<text x="690" y="706" font-size="13" fill="#9198a1">gcp.databricks.com names</text>
+<text x="690" y="725" font-size="13" fill="#9198a1">point to the endpoint's IP</text>
+<g filter="url(#shadow)"><rect x="355" y="510" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="355" y="524" width="4" height="68" rx="2" fill="#3fb950"/>
+<text x="375" y="542" font-size="15.5" font-weight="600" fill="#f0f6fc">Inbound PSC endpoint</text>
+<text x="375" y="566" font-size="13" fill="#9198a1">A private IP in the</text>
+<text x="375" y="585" font-size="13" fill="#9198a1">transit VPC</text>
+<g filter="url(#shadow)"><rect x="355" y="846" width="250" height="96" rx="10" fill="#0d1117" stroke="#3d444d"/></g>
+<rect x="355" y="860" width="4" height="68" rx="2" fill="#db6d28"/>
+<text x="375" y="878" font-size="15.5" font-weight="600" fill="#f0f6fc">Databricks workspace</text>
+<text x="375" y="902" font-size="13" fill="#9198a1">Web app and REST API, through</text>
+<text x="375" y="921" font-size="13" fill="#9198a1">the front-end attachment</text>
+<path d="M290,114 L351,114" fill="none" stroke="#4493f8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-path)"/>
+<text x="322.5" y="105" font-size="12.5" fill="#9198a1" text-anchor="middle">SOCKS5</text>
+<path d="M605,114 L666,114" fill="none" stroke="#4493f8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-path)"/>
+<text x="637.5" y="105" font-size="12.5" fill="#9198a1" text-anchor="middle">SSH</text>
+<path d="M795.0,162 L795.0,284" fill="none" stroke="#4493f8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-path)"/>
+<text x="781.0" y="216.5" font-size="12.5" fill="#9198a1" text-anchor="end">HTTPS over the internet</text>
+<path d="M795.0,384 L795.0,506" fill="none" stroke="#4493f8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-path)"/>
+<text x="781.0" y="438.5" font-size="12.5" fill="#9198a1" text-anchor="end">TCP 22 from <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12">35.235.240.0/20</tspan></text>
+<path d="M795.0,606 L795.0,646" fill="none" stroke="#ab7df8" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round" marker-end="url(#arrow-lookup)"/>
+<text x="809.0" y="632.5" font-size="12.5" fill="#9198a1" text-anchor="start">looks up the names</text>
+<path d="M670,558 L609,558" fill="none" stroke="#4493f8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-path)"/>
+<text x="637.5" y="549" font-size="12.5" fill="#9198a1" text-anchor="middle">HTTPS</text>
+<path d="M480.0,606 L480.0,842" fill="none" stroke="#4493f8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-path)"/>
+<text x="494.0" y="787.5" font-size="12.5" fill="#9198a1" text-anchor="start">Private Service Connect</text>
+<text x="40" y="282" font-size="13" font-weight="600" fill="#f0f6fc">Good to know</text>
+<circle cx="44" cy="308" r="3" fill="#9198a1"/>
+<text x="56" y="312" font-size="13" fill="#9198a1">Chrome's HTTPS runs end to end</text>
+<text x="56" y="330" font-size="13" fill="#9198a1">to the workspace, inside SSH,</text>
+<text x="56" y="348" font-size="13" fill="#9198a1">inside IAP's TLS.</text>
+<circle cx="44" cy="380" r="3" fill="#9198a1"/>
+<text x="56" y="384" font-size="13" fill="#9198a1">Nothing waits on the internet: the</text>
+<text x="56" y="402" font-size="13" fill="#9198a1">VM has no external IP, and port 22</text>
+<text x="56" y="420" font-size="13" fill="#9198a1">is open only to IAP's range.</text>
+<circle cx="44" cy="452" r="3" fill="#9198a1"/>
+<text x="56" y="456" font-size="13" fill="#9198a1">In split mode, only the workspace</text>
+<text x="56" y="474" font-size="13" fill="#9198a1">names use the tunnel; sign-in</text>
+<text x="56" y="492" font-size="13" fill="#9198a1">goes directly.</text>
+<line x1="40" y1="534" x2="74" y2="534" stroke="#4493f8" stroke-width="2" marker-end="url(#arrow-path)"/>
+<text x="86" y="538.5" font-size="12.5" fill="#9198a1">Traffic</text>
+<line x1="40" y1="560" x2="74" y2="560" stroke="#ab7df8" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-lookup)"/>
+<text x="86" y="564.5" font-size="12.5" fill="#9198a1">Name lookup</text>
+</g></svg>
