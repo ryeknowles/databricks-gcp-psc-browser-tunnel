@@ -58,10 +58,26 @@ if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) {
   exit 1
 }
 Write-Ok 'Google Cloud CLI'
+$script:missingTools = @()
 if ((Get-Command ssh -ErrorAction SilentlyContinue) -and (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) { Write-Ok 'OpenSSH client' }
-else { Write-Bad 'OpenSSH client not found. In an administrator PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0' }
+else {
+  Write-Bad 'OpenSSH client not found. In an administrator PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0'
+  $script:missingTools += 'the OpenSSH client'
+}
 $chrome = @('HKCU:', 'HKLM:') | ForEach-Object { "$_\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" } | Where-Object { Test-Path $_ }
-if ($chrome) { Write-Ok 'Google Chrome' } else { Write-Bad 'Google Chrome not found. Install it from https://www.google.com/chrome/' }
+if ($chrome) { Write-Ok 'Google Chrome' }
+else { Write-Bad 'Google Chrome not found. Install it from https://www.google.com/chrome/'; $script:missingTools += 'Google Chrome' }
+
+# A missing OpenSSH client or Chrome doesn't stop the search, so the settings still get
+# written, but the run then fails, and setup stops there.
+function Exit-FindSettings {
+  if ($script:missingTools.Count) {
+    $them = if ($script:missingTools.Count -gt 1) { 'them' } else { 'it' }
+    Write-Bad "Missing: $($script:missingTools -join ' and '). The tunnel needs $them; install $them as described above, then run this again."
+    exit 1
+  }
+  exit 0
+}
 
 # --- gcloud account ----------------------------------------------------------------------
 Write-Step 'gcloud account'
@@ -235,11 +251,12 @@ foreach ($k in $new.Keys) {
 }
 
 $next = 'Next: .\windows\3-Test-Iam.ps1 to check your roles, then .\windows\1-New-JumpVm.ps1'
-if (-not $changes) { Write-Ok 'The file already has these values'; Write-Step $next; exit 0 }
+if (-not $changes) { Write-Ok 'The file already has these values'; Write-Step $next; Exit-FindSettings }
 if (-not ($Save -or (Read-YesNo "Write them to $target?"))) {
   Write-Step 'Not written. Run again with -Save, or copy the values into the file.'
-  exit 0
+  Exit-FindSettings
 }
 
 Write-SettingsFile -Values $new -Header "# Written by windows\0-Find-Settings.ps1 on $(Get-Date -Format yyyy-MM-dd)."
 Write-Step $next
+Exit-FindSettings

@@ -15,7 +15,7 @@
 # test, so such a check shows MISSING although the tunnel would work.
 
 param(
-  [int[]]$Scripts = @(0, 1, 2, 4, 5, 6, 7),
+  [string[]]$Scripts = @('0', '1', '2', '4', '5', '6', '7'),
   [string]$Member,
   [switch]$Terraform
 )
@@ -34,9 +34,20 @@ $headers = @{ Authorization = "Bearer $("$token".Trim())" }
 
 $scriptNames = @{ 0 = '0-Find-Settings'; 1 = '1-New-JumpVm'; 2 = '2-Test-Firewall'; 4 = '4-Test-Workspace'
   5 = '5-Start-Tunnel'; 6 = '6-Test-TrafficPath'; 7 = '7-Remove-JumpVm' }
+# -Scripts 4,5,6 typed in PowerShell arrives as three values; through powershell.exe -File,
+# as psc.cmd runs the scripts, it arrives as one string, "4,5,6".
+$wanted = @()
+foreach ($v in @($Scripts -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+  $n = 0
+  if (-not [int]::TryParse($v, [ref]$n) -or -not $scriptNames.ContainsKey($n)) {
+    throw "Unknown script number $v for -Scripts; use $((@($scriptNames.Keys) | Sort-Object) -join ', ')"
+  }
+  $wanted += $n
+}
 
 # What each script needs. P: the permission (a|b means either). On: where it's checked.
-# Optional: the script works without it, with less.
+# Optional: the script works without it, with less. AutoStop: 'required' drops the
+# Optional mark when AUTO_STOP=1; 'only' checks the permission only when AUTO_STOP=1.
 $needs = @(
   @{ P = 'compute.instances.create'; On = 'vm'; S = 1 }
   @{ P = 'compute.disks.create'; On = 'vm'; S = 1 }
@@ -53,6 +64,8 @@ $needs = @(
   @{ P = 'compute.instances.getGuestAttributes'; On = 'vm'; S = 4, 5, 6; Optional = 'for the strict host key check' }
   @{ P = 'iap.tunnelInstances.accessViaIAP'; On = 'vm'; S = 4, 5, 6 }
   @{ P = 'compute.instances.osLogin|compute.instances.osAdminLogin'; On = 'vm'; S = 4, 5, 6 }
+  @{ P = 'compute.instances.start'; On = 'vm'; S = 5; Optional = 'to open the tunnel while the VM is stopped'; AutoStop = 'required' }
+  @{ P = 'compute.instances.stop'; On = 'vm'; S = 5; AutoStop = 'only' }
   @{ P = 'compute.firewalls.get'; On = 'net'; S = 1, 7 }
   @{ P = 'compute.firewalls.create'; On = 'net'; S = 1 }
   @{ P = 'compute.firewalls.delete'; On = 'net'; S = 7 }
@@ -64,12 +77,19 @@ $needs = @(
   @{ P = 'dns.resourceRecordSets.list'; On = 'net'; S = 0; Optional = 'or fill in the settings by hand' }
   @{ P = 'compute.subnetworks.use'; On = 'subnet'; S = 1 }
 )
+# With AUTO_STOP=1 the tunnel stops the VM on every close and starts it on the next open.
+$autoStop = $S['AUTO_STOP'] -eq '1'
+$needs = @(foreach ($n in $needs) {
+  if ($n.AutoStop -eq 'only' -and -not $autoStop) { continue }
+  if ($n.AutoStop -and $autoStop) { $n = $n.Clone(); $n.Remove('Optional'); $n['When'] = 'AUTO_STOP=1' }
+  $n
+})
 
 # The predefined roles the fix chooses from, with the permissions above that each one has
 # (from `gcloud iam roles describe`). Roles that change things come first: when one is
 # needed anyway, it often covers the read permissions too.
 $roles = [ordered]@{
-  'roles/compute.instanceAdmin'            = 'compute.instances.create compute.disks.create compute.instances.setMetadata compute.instances.setTags compute.instances.setLabels compute.instances.delete compute.instances.list compute.instances.get serviceusage.services.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.instances.osLogin compute.instances.osAdminLogin compute.networks.get compute.subnetworks.list compute.subnetworks.use'
+  'roles/compute.instanceAdmin'            = 'compute.instances.create compute.disks.create compute.instances.setMetadata compute.instances.setTags compute.instances.setLabels compute.instances.delete compute.instances.start compute.instances.stop compute.instances.list compute.instances.get serviceusage.services.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.instances.osLogin compute.instances.osAdminLogin compute.networks.get compute.subnetworks.list compute.subnetworks.use'
   'roles/compute.networkUser'              = 'compute.subnetworks.use compute.subnetworks.list compute.networks.get compute.firewalls.get serviceusage.services.list'
   'roles/compute.securityAdmin'            = 'compute.firewalls.get compute.firewalls.create compute.firewalls.delete compute.networks.updatePolicy compute.networks.get compute.subnetworks.list compute.instances.list compute.instances.getEffectiveFirewalls serviceusage.services.list'
   'roles/compute.osLogin'                  = 'compute.instances.osLogin compute.instances.get compute.instances.list serviceusage.services.list'
@@ -87,6 +107,7 @@ $roleFor = @{
   'compute.instances.create' = 'roles/compute.instanceAdmin'; 'compute.disks.create' = 'roles/compute.instanceAdmin'
   'compute.instances.setMetadata' = 'roles/compute.instanceAdmin'; 'compute.instances.setTags' = 'roles/compute.instanceAdmin'
   'compute.instances.setLabels' = 'roles/compute.instanceAdmin'; 'compute.instances.delete' = 'roles/compute.instanceAdmin'
+  'compute.instances.start' = 'roles/compute.instanceAdmin'; 'compute.instances.stop' = 'roles/compute.instanceAdmin'
   'compute.subnetworks.use' = 'roles/compute.networkUser'
   'compute.firewalls.create' = 'roles/compute.securityAdmin'; 'compute.firewalls.delete' = 'roles/compute.securityAdmin'
   'compute.networks.updatePolicy' = 'roles/compute.securityAdmin'
@@ -135,7 +156,7 @@ $scopes = [ordered]@{
 }
 
 # Users from outside the VM project's organization need roles/compute.osLoginExternalUser there.
-if (@($Scripts | Where-Object { $_ -in 4, 5, 6 }).Count) {
+if (@($wanted | Where-Object { $_ -in 4, 5, 6 }).Count) {
   $org = (@(Get-Gcloud projects get-ancestors $S['PROJECT'] '--format=value(id,type)') | Where-Object { $_ -match "`torganization$" }) -replace "`t.*", ''
   $domain = if ($org) { Get-Gcloud organizations describe $org '--format=value(displayName)' }
   $orgNote = if (-not $org) { 'No organization above the VM project; OS Login from another organization not checked' }
@@ -150,7 +171,7 @@ if (@($Scripts | Where-Object { $_ -in 4, 5, 6 }).Count) {
 
 if ($orgNote) { Write-Caution $orgNote }
 
-$selected = @($needs | Where-Object { @($_.S | Where-Object { $Scripts -contains $_ }).Count })
+$selected = @($needs | Where-Object { @($_.S | Where-Object { $wanted -contains $_ }).Count })
 $missing = New-Object System.Collections.Generic.List[object]
 $failed = 0
 foreach ($scope in $scopes.Keys) {
@@ -161,10 +182,13 @@ foreach ($scope in $scopes.Keys) {
   if ($null -eq $granted) { $failed++; continue }
   foreach ($row in $rows) {
     $alts = $row.P -split '\|'
-    $for = (@($row.S | Where-Object { $Scripts -contains $_ }) | ForEach-Object { $scriptNames[$_] }) -join ', '
+    $for = (@($row.S | Where-Object { $wanted -contains $_ }) | ForEach-Object { $scriptNames[$_] }) -join ', '
+    if ($row.When) { $for += " ($($row.When))" }
     $line = '{0,-58} {1}' -f ($alts -join ' or '), $for
     if (@($alts | Where-Object { $granted -contains $_ }).Count) { Write-Ok $line; continue }
-    $missing.Add([pscustomobject]@{ P = $row.P; Scope = $scope; Optional = $row.Optional })
+    # Late: an optional start permission is fixed after the others, so its broad role
+    # doesn't stand in for a read-only one.
+    $missing.Add([pscustomobject]@{ P = $row.P; Scope = $scope; Optional = $row.Optional; Late = [bool]($row.Optional -and $row.AutoStop) })
     if ($row.Optional) { Write-Caution "$line ($($row.Optional))" }
     else { Write-Bad $line; $failed++ }
   }
@@ -177,7 +201,7 @@ function Get-Fix($Missing, $Chosen = @()) {
   $picked = New-Object System.Collections.Generic.List[object]
   foreach ($c in $Chosen) { $picked.Add([pscustomobject]@{ Key = $c.Key; Scope = $c.Scope; Role = $c.Role; Fixes = @(); New = $false }) }
   $rank = @{}; $i = 0; foreach ($r in $roles.Keys) { $rank[$r] = $i++ }
-  foreach ($m in @($Missing | Sort-Object { $rank[$roleFor[$_.P]] })) {
+  foreach ($m in @($Missing | Sort-Object @{ Expression = { [int]$_.Late } }, @{ Expression = { $rank[$roleFor[$_.P]] } })) {
     $keys = @($scopes[$m.Scope].Key)
     if ($m.Scope -eq 'subnet') { $keys += "project:$($S['NETWORK_PROJECT'])" }
     $alts = $m.P -split '\|'

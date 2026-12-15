@@ -22,6 +22,8 @@ param(
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 $interactive = [Environment]::UserInteractive -and -not (@([Environment]::GetCommandLineArgs()) -match '^-NonI')
+# The scripts someone who uses an existing VM runs: 3-Test-Iam.ps1 checks these for setup and check.
+$useScripts = '2,4,5,6'
 
 # Each step runs in a PowerShell of its own, so it reads the settings afresh and its exit
 # code is its own.
@@ -109,13 +111,19 @@ function Invoke-Setup {
   if (-not (Test-Path -LiteralPath $S['CONFIG_FILE'])) { Write-Bad 'No settings file was written; setup stops here'; return 1 }
 
   Write-Step 'Setup 2 of 5: your roles'
-  if ((Invoke-Step '3-Test-Iam.ps1') -ne 0) {
+  # Once the VM exists, setup doesn't create it, so it checks only what using it needs.
+  $st = Get-VmStatus
+  $iamArgs = @()
+  if ($st) {
+    Write-Host "  $($S['VM_NAME']) already exists, so this checks the roles for using it, not for creating it" -ForegroundColor DarkGray
+    $iamArgs = @('-Scripts', $useScripts)
+  }
+  if ((Invoke-Step '3-Test-Iam.ps1' $iamArgs) -ne 0) {
     Write-Bad 'Grant the roles above (or ask someone who can), then run .\psc.cmd setup again'
     return 1
   }
 
   Write-Step 'Setup 3 of 5: the jump VM'
-  $st = Get-VmStatus
   if ($st) { Write-Ok "$($S['VM_NAME']) already exists ($st)" }
   else {
     if (-not (Read-YesNo "Create $($S['VM_NAME']) in $($S['PROJECT']) and its firewall rule? It costs about `$13 a month while it runs")) { return 1 }
@@ -151,7 +159,10 @@ switch ($Command.ToLower()) {
   'close'    { Stop-Tunnel }
   'status'   { Show-Status }
   'check'    {
-    foreach ($step in '2-Test-Firewall.ps1', '3-Test-Iam.ps1', '4-Test-Workspace.ps1') { if ((Invoke-Step $step) -ne 0) { $rc = 1 } }
+    if ((Invoke-Step '2-Test-Firewall.ps1') -ne 0) { $rc = 1 }
+    # The roles for using the VM; 3-Test-Iam.ps1 on its own also checks creating and deleting it.
+    if ((Invoke-Step '3-Test-Iam.ps1' @('-Scripts', $useScripts)) -ne 0) { $rc = 1 }
+    if ((Invoke-Step '4-Test-Workspace.ps1') -ne 0) { $rc = 1 }
     if ($rc) { Write-Bad 'Some checks failed; see above' } else { Write-Ok 'All checks passed' }
   }
   'path'     { $rc = Invoke-Step '6-Test-TrafficPath.ps1' $Rest }

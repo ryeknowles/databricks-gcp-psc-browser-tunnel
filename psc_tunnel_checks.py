@@ -169,7 +169,24 @@ def ttl_seconds(argv):
     print(sum(int(n) * {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[u] for n, u in parts))
 
 
+MISSING_TOOLS = []
+
+
 def find_settings(argv):
+    """Step 0: see _find_settings. A missing OpenSSH client or Chrome doesn't stop the search,
+    so the settings still get written, but the run then fails, and setup stops there."""
+    try:
+        _find_settings(argv)
+    except SystemExit as e:
+        if e.code not in (0, None):
+            raise
+    if MISSING_TOOLS:
+        them = 'them' if len(MISSING_TOOLS) > 1 else 'it'
+        bad(f"Missing: {' and '.join(MISSING_TOOLS)}. The tunnel needs {them}; install {them} as described above, then run this again.")
+        sys.exit(1)
+
+
+def _find_settings(argv):
     """Step 0, as windows/0-Find-Settings.ps1: check this computer, pick the gcloud account,
     find the inbound endpoint (searching your projects when none is named), the subnet and
     the workspace, ask when there's a choice, and write or update the settings file."""
@@ -232,6 +249,7 @@ def find_settings(argv):
         ok('OpenSSH client')
     else:
         bad('OpenSSH client (ssh, ssh-keygen) not found; install it with your package manager')
+        MISSING_TOOLS.append('the OpenSSH client')
     if sys.platform == 'darwin':
         has_chrome = any(os.path.isdir(os.path.join(d, 'Google Chrome.app'))
                          for d in ('/Applications', os.path.expanduser('~/Applications'))) or bool(
@@ -243,6 +261,7 @@ def find_settings(argv):
         ok('Google Chrome')
     else:
         bad('Google Chrome not found. Install it from https://www.google.com/chrome/')
+        MISSING_TOOLS.append('Google Chrome')
 
     # --- gcloud account
     step('gcloud account')
@@ -700,7 +719,8 @@ def test_firewall(argv):
 COMMANDS = {0: 'find-settings', 1: 'up', 2: 'test-firewall', 4: 'check', 5: 'tunnel', 6: 'test-path', 7: 'down'}
 
 # What each command needs. p: the permission (a|b means either). on: where it's checked.
-# optional: the command works without it, with less.
+# optional: the command works without it, with less. auto_stop: 'required' drops the
+# optional mark when AUTO_STOP=1; 'only' checks the permission only when AUTO_STOP=1.
 NEEDS = [
     {'p': 'compute.instances.create', 'on': 'vm', 's': [1]},
     {'p': 'compute.disks.create', 'on': 'vm', 's': [1]},
@@ -717,6 +737,9 @@ NEEDS = [
     {'p': 'compute.instances.getGuestAttributes', 'on': 'vm', 's': [4, 5, 6], 'optional': 'for the strict host key check'},
     {'p': 'iap.tunnelInstances.accessViaIAP', 'on': 'vm', 's': [4, 5, 6]},
     {'p': 'compute.instances.osLogin|compute.instances.osAdminLogin', 'on': 'vm', 's': [4, 5, 6]},
+    {'p': 'compute.instances.start', 'on': 'vm', 's': [5], 'optional': 'to open the tunnel while the VM is stopped',
+     'auto_stop': 'required'},
+    {'p': 'compute.instances.stop', 'on': 'vm', 's': [5], 'auto_stop': 'only'},
     {'p': 'compute.firewalls.get', 'on': 'net', 's': [1, 7]},
     {'p': 'compute.firewalls.create', 'on': 'net', 's': [1]},
     {'p': 'compute.firewalls.delete', 'on': 'net', 's': [7]},
@@ -733,7 +756,7 @@ NEEDS = [
 # `gcloud iam roles describe`). Roles that change things come first: when one is needed
 # anyway, it often covers the read permissions too.
 ROLES = {
-    'roles/compute.instanceAdmin': 'compute.instances.create compute.disks.create compute.instances.setMetadata compute.instances.setTags compute.instances.setLabels compute.instances.delete compute.instances.list compute.instances.get serviceusage.services.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.instances.osLogin compute.instances.osAdminLogin compute.networks.get compute.subnetworks.list compute.subnetworks.use',
+    'roles/compute.instanceAdmin': 'compute.instances.create compute.disks.create compute.instances.setMetadata compute.instances.setTags compute.instances.setLabels compute.instances.delete compute.instances.start compute.instances.stop compute.instances.list compute.instances.get serviceusage.services.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.instances.osLogin compute.instances.osAdminLogin compute.networks.get compute.subnetworks.list compute.subnetworks.use',
     'roles/compute.networkUser': 'compute.subnetworks.use compute.subnetworks.list compute.networks.get compute.firewalls.get serviceusage.services.list',
     'roles/compute.securityAdmin': 'compute.firewalls.get compute.firewalls.create compute.firewalls.delete compute.networks.updatePolicy compute.networks.get compute.subnetworks.list compute.instances.list compute.instances.getEffectiveFirewalls serviceusage.services.list',
     'roles/compute.osLogin': 'compute.instances.osLogin compute.instances.get compute.instances.list serviceusage.services.list',
@@ -751,6 +774,7 @@ ROLE_FOR = {
     'compute.instances.create': 'roles/compute.instanceAdmin', 'compute.disks.create': 'roles/compute.instanceAdmin',
     'compute.instances.setMetadata': 'roles/compute.instanceAdmin', 'compute.instances.setTags': 'roles/compute.instanceAdmin',
     'compute.instances.setLabels': 'roles/compute.instanceAdmin', 'compute.instances.delete': 'roles/compute.instanceAdmin',
+    'compute.instances.start': 'roles/compute.instanceAdmin', 'compute.instances.stop': 'roles/compute.instanceAdmin',
     'compute.subnetworks.use': 'roles/compute.networkUser',
     'compute.firewalls.create': 'roles/compute.securityAdmin', 'compute.firewalls.delete': 'roles/compute.securityAdmin',
     'compute.networks.updatePolicy': 'roles/compute.securityAdmin',
@@ -839,7 +863,16 @@ def test_iam(argv):
                    'url': f'https://compute.googleapis.com/compute/v1/projects/{NP}/regions/{R}/subnetworks/{SN}/testIamPermissions',
                    'key': f'subnet:{NP}/{R}/{SN}'},
     }
-    needs = list(NEEDS)
+    # With AUTO_STOP=1 the tunnel stops the VM on every close and starts it on the next open.
+    auto_stop = S.get('AUTO_STOP', '0') == '1'
+    needs = []
+    for n in NEEDS:
+        if n.get('auto_stop') == 'only' and not auto_stop:
+            continue
+        if n.get('auto_stop') and auto_stop:
+            n = {k: v for k, v in n.items() if k != 'optional'}
+            n['when'] = 'AUTO_STOP=1'
+        needs.append(n)
 
     # Users from outside the VM project's organization need roles/compute.osLoginExternalUser there.
     org_note = None
@@ -875,12 +908,15 @@ def test_iam(argv):
             continue
         for n in rows:
             alts = n['p'].split('|')
-            used_by = ', '.join(COMMANDS[s] for s in n['s'] if s in scripts)
+            used_by = ', '.join(COMMANDS[s] for s in n['s'] if s in scripts) + (f" ({n['when']})" if n.get('when') else '')
             line = f"{' or '.join(alts):<58} {used_by}"
             if any(a in granted for a in alts):
                 ok(line)
                 continue
-            missing.append({'p': n['p'], 'scope': scope, 'optional': n.get('optional')})
+            # late: an optional start permission is fixed after the others, so its broad role
+            # doesn't stand in for a read-only one.
+            missing.append({'p': n['p'], 'scope': scope, 'optional': n.get('optional'),
+                            'late': bool(n.get('optional') and n.get('auto_stop'))})
             if n.get('optional'):
                 warn(f"{line} ({n['optional']})")
             else:
@@ -893,7 +929,7 @@ def test_iam(argv):
 
     def get_fix(miss, chosen=()):
         picked = [dict(c, fixes=[], new=False) for c in chosen]
-        for m in sorted(miss, key=lambda x: rank[ROLE_FOR[x['p']]]):
+        for m in sorted(miss, key=lambda x: (x['late'], rank[ROLE_FOR[x['p']]])):
             keys = [scopes[m['scope']]['key']] + ([f'project:{NP}'] if m['scope'] == 'subnet' else [])
             alts = m['p'].split('|')
             hit = next((g for g in picked if g['key'] in keys and any(a in ROLES[g['role']].split() for a in alts)), None)

@@ -132,6 +132,16 @@ Tested on 2026-12-14 on macOS, on its own: no VM, and a throwaway Chrome profile
 |---|---|
 | `close_tunnel_chrome`, as `psc-browser-tunnel.sh` defines it | Chrome was started with the profile the way `tunnel` starts it, then started again; one main process remained, so the second start handed over to the first. The function found its main process and sent SIGTERM; Chrome exited 0.7 seconds later with no process left on the profile, and recorded its exit as `SessionEnded`, not `Crashed`. The other Chrome instances on the computer kept running. |
 
+## Roles for an existing VM, start and stop, and missing tools
+
+Tested on 2026-12-15 on macOS, offline: simulated Google answers and stand-ins for gcloud and the checks, no cloud calls. The Windows scripts got the same changes but weren't run (see [Not tested](#not-tested)).
+
+| Step | Result |
+|---|---|
+| `test-iam`, simulated answers | 14 cases, the 9 earlier ones and 5 new, all with the expected exit code and roles. With the README's teammate roles, the use steps passed with `AUTO_STOP` off, with `compute.instances.start` as a warning and `roles/compute.instanceAdmin` as the optional grant. With `AUTO_STOP=1`, start and stop failed, and the fix was `roles/compute.instanceAdmin` alone. With every permission, `AUTO_STOP=1` passed, and `--commands up` didn't ask for start or stop. The first run found that with no roles, the optional `roles/compute.instanceAdmin` for start also stood in for `roles/compute.viewer` for the host keys; the optional start permission is now fixed last, so the read-only role is chosen for the host keys. |
+| `find-settings` with a missing tool | Without `ssh`, `ssh-keygen`, Chrome, or both `ssh` and Chrome, it wrote the settings, named what was missing, and exited 1; with every tool, it exited 0. |
+| `setup` and `check-all`, with stand-ins | With the VM reported as running, setup's roles step and `check-all` ran `test-iam --commands test-firewall,check,tunnel,test-path`; with no VM, setup ran the full `test-iam`. `AUTO_STOP` from the settings file now reaches `test-iam`; before, the checks didn't receive it. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -146,6 +156,7 @@ Tested on 2026-12-14 on macOS, on its own: no VM, and a throwaway Chrome profile
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 - A second account that uses the VM with only the roles in the README's [Teammates who use the same VM](README.md#teammates-who-use-the-same-vm), and two people sharing a VM with `AUTO_STOP=1`
 - Windows 10 (the Windows tests ran on Windows 11)
+- The 2026-12-15 Windows changes: `3-Test-Iam.ps1` checking start and stop, `psc.cmd setup` and `check` checking only the roles for using an existing VM, `0-Find-Settings.ps1` failing when the OpenSSH client or Chrome is missing, and `3-Test-Iam.ps1 -Scripts` now taking text split on commas, both typed in PowerShell and passed through `powershell.exe -File` (written on macOS, where PowerShell wasn't available)
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder

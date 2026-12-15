@@ -36,7 +36,7 @@
 #                     Delete the VM, then the firewall rule unless another VM carries its tag
 #     stop            Close the tunnel open in another terminal
 #     status          Settings file, VM, tunnel and the tunnel's Chrome
-#     check-all       test-firewall, test-iam and check
+#     check-all       test-firewall, test-iam (for using the VM, not creating it) and check
 #     shortcut        A Desktop shortcut (and, on macOS, an app in ~/Applications) for the tunnel
 #     rdp             Forward localhost:RDP_PORT to the VM's port 3389 through IAP
 #
@@ -64,6 +64,8 @@ CHECKS="$SCRIPT_DIR/psc_tunnel_checks.py"
 CONFIG_FROM_ENV=${CONFIG:+1}
 CONFIG=${CONFIG:-$SCRIPT_DIR/psc-browser-tunnel.env}
 STATE_DIR="$HOME/.psc-browser-tunnel"
+# The steps someone who uses an existing VM runs: test-iam checks these for setup and check-all.
+USE_COMMANDS=test-firewall,check,tunnel,test-path
 LOG_DIR="${TMPDIR:-/tmp}/psc-browser-tunnel"
 IAP_RANGE=35.235.240.0/20
 
@@ -213,7 +215,7 @@ py() { resolve_py; "$PY" "$@"; }
 checks() {
   SELF=$0
   export CONFIG SELF PROJECT NETWORK_PROJECT REGION WORKSPACE_REGION ZONE NETWORK SUBNET WORKSPACE_URL \
-    VM_NAME TAG SOCKS_PORT CHROME_PROFILE_DIR GCLOUD_ACCOUNT
+    VM_NAME TAG SOCKS_PORT CHROME_PROFILE_DIR GCLOUD_ACCOUNT AUTO_STOP
   py "$CHECKS" "$@"
 }
 
@@ -863,10 +865,16 @@ cmd_setup2() {
   local st v
   [ -f "$CONFIG" ] || { bad "No settings file was written; setup stops here"; return 1; }
   step "Setup 2 of 5: your roles"
-  "$SELF_PATH" test-iam || { bad "Grant the roles above (or ask someone who can), then run ./psc.sh setup again"; return 1; }
+  # Once the VM exists, setup doesn't create it, so it checks only what using it needs.
+  st=$(vm_status)
+  if [ -n "$st" ]; then
+    gray "  $VM_NAME already exists, so this checks the roles for using it, not for creating it"
+    "$SELF_PATH" test-iam --commands "$USE_COMMANDS" || { bad "Grant the roles above (or ask someone who can), then run ./psc.sh setup again"; return 1; }
+  else
+    "$SELF_PATH" test-iam || { bad "Grant the roles above (or ask someone who can), then run ./psc.sh setup again"; return 1; }
+  fi
 
   step "Setup 3 of 5: the jump VM"
-  st=$(vm_status)
   if [ -n "$st" ]; then
     ok "$VM_NAME already exists ($st)"
   else
@@ -929,7 +937,10 @@ cmd_status() {
 
 cmd_check_all() {
   local rc=0 c
-  for c in test-firewall test-iam check; do "$SELF_PATH" "$c" || rc=1; done
+  "$SELF_PATH" test-firewall || rc=1
+  # The roles for using the VM; test-iam on its own also checks creating and deleting it.
+  "$SELF_PATH" test-iam --commands "$USE_COMMANDS" || rc=1
+  "$SELF_PATH" check || rc=1
   if [ "$rc" = 0 ]; then ok "All checks passed"; else bad "Some checks failed; see above"; fi
   return "$rc"
 }
