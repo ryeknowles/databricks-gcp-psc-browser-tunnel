@@ -109,9 +109,22 @@ Tested on 2026-12-14 against the same workspace and transit VPC, with a new VM, 
 | Renewing the OS Login key | With a throwaway key: added with `--ttl=10m`, then added again with `--ttl=1d`, its expiry stayed 10 minutes out; `ssh-keys update --ttl=2d` moved it. The script now renews a key that's already in the profile with `update`. Through `check`: added the key with no record of it, skipped the calls while the record was valid, and renewed the key once the record was deleted; the expiry moved forward. |
 | After the claim review, with stand-ins for gcloud and `uname` | A VM reported as `STOPPING` (as right after an `AUTO_STOP` close) was waited for, then started once `TERMINATED`; before the fix, the tunnel waited for `RUNNING`, which never comes. The Linux `.desktop` entry, written from a folder whose name has a space, quotes both paths in `Exec`. |
 
+## Windows: the fixes ported from the bash script
+
+Tested on 2026-12-14 from Windows 11 against the same workspace and transit VPC, with a new test VM and firewall rule, removed afterwards with `psc.cmd remove -Yes -RemoveKey`.
+
+| Step | Result |
+|---|---|
+| Renewing the OS Login key | With a throwaway key: added with a 10-minute TTL, then `-Force` with `1d` said `Renewing` and moved the expiry a day out; the next call used the record and made no gcloud call. Removed afterwards. |
+| `OS_LOGIN_KEY_TTL` | `OS_LOGIN_KEY_TTL=` in the file stayed empty (no expiry); with the line left out, it was `1d`. |
+| gcloud's error | `0-Find-Settings.ps1 <project that doesn't exist>` stopped with `Listing the PSC endpoints ... failed: The resource 'projects/...' was not found`. The first version also showed PowerShell's record of the error (`python.exe : ...`, `At ...gcloud.ps1:120 char:3`) and gcloud's warnings; fixed. The search through all 7 projects still found the endpoints as before. |
+| `2-Test-Firewall.ps1` | Same verdicts as before: tcp:22 and tcp:3389 from IAP allowed by the test rule, tcp:443 to the endpoint by the implied egress rule. The VPC has no firewall policies, so the system-policy and network-context changes weren't exercised (see [Not tested](#not-tested)). |
+| `6-Test-TrafficPath.ps1` | With three connections held open through the proxy to the workspace, the VM side counted 3 connections to the endpoint. |
+| Reopening right after an `AUTO_STOP` close | The first close stopped the VM; reopening at once found it `STOPPING`, waited, started it once it was `TERMINATED`, and opened the proxy 117 seconds after launch, after two retries while sshd started. The workspace answered 303. Before this, `5-Start-Tunnel.ps1` waited for `RUNNING`, which a stopping VM never reaches (the bash fix, ported). |
+| New key | With no SSH key yet, `ssh-keygen` asks for a passphrase, as in the bash script. An automated run with no console waits there; the test created the key beforehand. |
+
 ## Not tested
 
-- The Windows fixes ported from the bash script on 2026-12-14, written on macOS and not yet run on Windows: renewing an OS Login key that's already in the profile with `ssh-keys update --ttl`, an empty `OS_LOGIN_KEY_TTL` meaning no expiry, regional system firewall policies and network-context rules in `2-Test-Firewall.ps1`, the connection count in `6-Test-TrafficPath.ps1`, and gcloud's error (VPC Service Controls) in `0-Find-Settings.ps1`
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
 - `test-iam` against Google (simulated answers only), and `down` keeping the firewall rule while another VM carries its tag (a stand-in for gcloud only)
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects

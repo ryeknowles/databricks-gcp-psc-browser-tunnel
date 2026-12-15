@@ -117,9 +117,10 @@ try {
   @{ Socks = $socks; HostPid = $PID; HostStarted = $me.StartTime.ToString('o'); Started = (Get-Date -Format 'yyyy-MM-dd HH:mm');
      Mode = $S['MODE']; VmName = $S['VM_NAME'] } | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding ASCII
   if (-not $NoBrowser) { Start-TunnelChrome }
-  $how = if ($NoBrowser) { 'Ctrl-C' } else { 'Closing the Chrome window' }
+  $how = if ($NoBrowser) { 'Ctrl-C closes the tunnel' } else { 'Closing the Chrome window closes the tunnel' }
+  $also = if ($NoBrowser) { '.\psc.cmd stop does too' } else { 'so do Ctrl-C and .\psc.cmd stop' }
   $vmNote = if ($stopVm) { ', and stops the VM' } else { '' }
-  Write-Step "$how closes the tunnel$vmNote (so do Ctrl-C and .\psc.cmd stop). You can minimize this window."
+  Write-Step "$how$vmNote ($also). You can minimize this window."
 
   $seen = $false; $missing = 0; $since = Get-Date
   while ($true) {

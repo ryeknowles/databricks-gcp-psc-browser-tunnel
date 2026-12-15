@@ -24,11 +24,12 @@ The VM needs no external IP address, no service account, and no extra packages. 
 - [Organization policies and Assured Workloads](#organization-policies-and-assured-workloads)
 - [Windows computers](#windows-computers)
   - [First run](#first-run)
-  - [Every day](#every-day)
+  - [Every day on Windows](#every-day-on-windows)
   - [What each script does](#what-each-script-does)
 - [Remote desktop](#remote-desktop)
 - [Troubleshooting](#troubleshooting)
 - [References](#references)
+- [License](#license)
 
 ## How it works
 
@@ -269,12 +270,12 @@ Or download the ZIP from GitHub, extract it, and double-click `psc.cmd`. `psc.cm
 
 Sign in to the workspace in the Chrome window that opens.
 
-### Every day
+### Every day on Windows
 
-Double-click the shortcut, or run `.\psc.cmd`. Chrome opens on the workspace in about 4 seconds when the VM is running, or about 45 seconds when it has to start the VM first. Then:
+Double-click the shortcut, or run `.\psc.cmd`. The shortcut is `Databricks via <VM_NAME>` on the Desktop and in the Start menu, which opens PowerShell. The proxy opens in about 3 to 4 seconds when the VM is running, or about 45 seconds when it has to start the VM first, and about 2 minutes right after an `AUTO_STOP` close, while the VM is still stopping (Windows test). Chrome then opens on the workspace. Then:
 
 - Closing that Chrome window closes the tunnel. So do Ctrl-C in the PowerShell window and `.\psc.cmd stop` from another one. You can minimize the PowerShell window.
-- If the connection drops, for example when the computer sleeps or changes network, the tunnel reconnects by itself.
+- If the connection drops, the tunnel reconnects by itself (tested by ending its `ssh`; a real sleep or network change wasn't tested on Windows).
 - Running it again while the tunnel is open just opens another Chrome window.
 
 The VM costs about $13 a month while it runs (an `e2-small` in `us-central1`, at list prices). With `AUTO_STOP=1` in the settings, the tunnel stops the VM when it closes and starts it again the next time, so you pay mostly for its 10 GB disk, about $1 a month. `.\psc.cmd start -KeepVm` leaves it running this once.
@@ -302,7 +303,7 @@ The numbered scripts in `windows` still work one at a time, as described below. 
 | `2-Test-Firewall.ps1` | Reads the rules and policies that apply to the VM's network interface: hierarchical firewall policies, then regional system firewall policies, then VPC firewall rules and network firewall policies in the VPC's enforcement order. Says whether tcp:22 from IAP's range, and tcp:443 to each inbound PSC endpoint, is allowed, and by which rule. Rules that match on FQDNs, address groups, regions, threat intelligence, secure tags, or network context show as `unknown`. | Nothing |
 | `3-Test-Iam.ps1` | Asks Google Cloud (`testIamPermissions`) which of the permissions each script needs your account has, on the VM project, the network project, and the subnet. When some are missing, it prints the grants that fix them: the fewest, smallest predefined roles that cover only what's missing, each on the narrowest resource. `-Scripts 4,5,6` checks only what using the tunnel needs; `-Member group:...` writes the fix for a group; `-Terraform` writes it as Terraform. A role granted on a single VM doesn't show up. | Nothing |
 | `4-Test-Workspace.ps1` | As `check`, over an IAP tunnel to port 22 and `ssh` | Your OS Login profile |
-| `5-Start-Tunnel.ps1` | As `tunnel`: an IAP tunnel to port 22, `ssh -D`, and Chrome with its own profile. Starts the VM if it's stopped, closes when its Chrome window closes, reconnects when the connection drops, and with `AUTO_STOP=1` stops the VM when it closes. Started while a tunnel is open, it opens another Chrome window. `$env:MODE = 'all'` switches the browser mode; `-NoBrowser` opens only the proxy; `-KeepVm` leaves the VM running. | Your OS Login profile; starts and stops the VM |
+| `5-Start-Tunnel.ps1` | As `tunnel`: an IAP tunnel to port 22, `ssh -D`, and Chrome with its own profile. Starts the VM if it's stopped (after waiting for one that's still stopping), closes when its Chrome window closes, reconnects when the connection drops, and with `AUTO_STOP=1` stops the VM when it closes. Started while a tunnel is open, it opens another Chrome window. `$env:MODE = 'all'` switches the browser mode; `-NoBrowser` opens only the proxy; `-KeepVm` leaves the VM running. | Your OS Login profile; starts and stops the VM |
 | `6-Test-TrafficPath.ps1` | While the tunnel is open: whether this computer has its own path to the endpoint (a VPN, for example) and which programs use it; that the tunnel's Chrome window connects only to the proxy and to public addresses; where the IAP connection goes; and, on the VM, that every SSH session comes from IAP's range and how many connections go on to the endpoint. See [Checking that traffic goes through the endpoint](#checking-that-traffic-goes-through-the-endpoint). | Your OS Login profile |
 | `7-Remove-JumpVm.ps1` | As `down`. Keeps the firewall rule while another VM in the project carries its tag. `-Yes` skips gcloud's prompts; `-RemoveKey` takes your key off OS Login. | Google Cloud |
 

@@ -107,10 +107,11 @@ function Invoke-GcloudRead([string[]]$GcloudArgs) {
     Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
   }
   if ($code -ne 0 -or $err -match 'Some requests did not succeed') {
-    # Keep gcloud's own lines, not PowerShell's record of them.
-    $lines = @($err -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object {
-      $_ -and $_ -notmatch '^(WARNING: Some requests|At line|At char|\+ |CategoryInfo|FullyQualifiedErrorId)' })
-    $script:GcloudError = (($lines -join ' ') -replace '^gcloud(\.cmd)? : ', '')
+    # Keep gcloud's own lines, not PowerShell's record of them (gcloud.ps1 prefixes the
+    # first one with "python.exe : " and adds "At ...", "+ ..." lines) or its warnings.
+    $lines = @($err -split "`r?`n" | ForEach-Object { ($_.Trim() -replace '^[\w.]+ : ', '') -replace '^- ', '' } | Where-Object {
+      $_ -and $_ -notmatch '^(WARNING:|At \S.*char:\d+|\+|CategoryInfo|FullyQualifiedErrorId)' })
+    $script:GcloudError = ($lines -join ' ')
     return $null
   }
   return $out
@@ -274,8 +275,8 @@ function Initialize-OsLoginKey {
     } catch { }
   }
   $ttlNote = if ($S['OS_LOGIN_KEY_TTL']) { ", expires in $($S['OS_LOGIN_KEY_TTL'])" } else { '' }
-  # Adding a key that's already in the profile leaves its expiry as it was (tested on macOS,
-  # 2026-12-14); `ssh-keys update --ttl` renews it. So read the profile first.
+  # Adding a key that's already in the profile leaves its expiry as it was (tested on macOS
+  # and Windows, 2026-12-14); `ssh-keys update --ttl` renews it. So read the profile first.
   # --project: OS Login checks the call against a project, and gcloud's default one may be in
   # another organization.
   $osl = Get-GcloudJson compute os-login describe-profile --project $S['PROJECT']
@@ -391,15 +392,22 @@ function Start-JumpVm {
   $st = Get-VmStatus
   if (-not $st) { throw "VM $($S['VM_NAME']) doesn't exist in $($S['PROJECT']), $($S['ZONE']). Create it with .\psc.cmd setup or .\windows\1-New-JumpVm.ps1" }
   if ($st -eq 'RUNNING') { return $false }
+  # A VM that's still stopping (right after an AUTO_STOP close, for example) or suspending
+  # never turns RUNNING by itself: wait for it to settle, then start or resume it.
+  $deadline = (Get-Date).AddMinutes(3); $said = ''
+  while ($st -notin 'RUNNING', 'TERMINATED', 'STOPPED', 'SUSPENDED' -and (Get-Date) -lt $deadline) {
+    if ($said -ne $st) { Write-Step "$($S['VM_NAME']) is $st; waiting"; $said = $st }
+    Start-Sleep 3
+    $st = Get-VmStatus
+  }
   if ($st -in 'TERMINATED', 'STOPPED') {
     Write-Step "Starting $($S['VM_NAME']) (it was stopped)"
     Invoke-GcloudChange compute instances start $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] --quiet
   } elseif ($st -eq 'SUSPENDED') {
     Write-Step "Resuming $($S['VM_NAME'])"
     Invoke-GcloudChange compute instances resume $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] --quiet
-  } else {
-    Write-Step "$($S['VM_NAME']) is $st; waiting for it to run"
-    for ($i = 0; $i -lt 40 -and (Get-VmStatus) -ne 'RUNNING'; $i++) { Start-Sleep 3 }
+  } elseif ($st -ne 'RUNNING') {
+    throw "VM $($S['VM_NAME']) is still $st after 3 minutes"
   }
   return $true
 }
