@@ -142,17 +142,30 @@ Tested on 2026-12-15 on macOS, offline: simulated Google answers and stand-ins f
 | `find-settings` with a missing tool | Without `ssh`, `ssh-keygen`, Chrome, or both `ssh` and Chrome, it wrote the settings, named what was missing, and exited 1; with every tool, it exited 0. |
 | `setup` and `check-all`, with stand-ins | With the VM reported as running, setup's roles step and `check-all` ran `test-iam --commands test-firewall,check,tunnel,test-path`; with no VM, setup ran the full `test-iam`. `AUTO_STOP` from the settings file now reaches `test-iam`; before, the checks didn't receive it. |
 
+## Live test of the 2026-12-15 fixes, macOS
+
+Tested on 2026-12-15 from macOS against the same workspace and transit VPC, with a new VM (`AUTO_STOP=1`), network tag and firewall rule of their own, all removed afterwards with `./psc.sh remove --yes --remove-key`. The account has every permission the steps need, so missing permissions were seen only in the simulated cases above.
+
+| Step | Result |
+|---|---|
+| `find-settings` and `./psc.sh setup` without `ssh` on the PATH | Both reported the OpenSSH client missing and exited 1; setup stopped after step 1. With a file that lacked the values, `find-settings --save` wrote them before exiting 1. |
+| `test-iam` in `psc-browser-tunnel.sh`, against Google for the first time | With `AUTO_STOP=1`, all 27 checks passed, including `compute.instances.start` and `compute.instances.stop` for the tunnel. With `--commands test-firewall,check,tunnel,test-path`, only the permissions for those steps were checked; with `AUTO_STOP=0`, start was checked and stop wasn't. One run met Google's rate limit three times (`429`) and passed after waiting 5, 10, and 20 seconds. |
+| `./psc.sh setup` with the VM already there | Said the VM exists and checked only the roles for using it, passed the firewall and workspace checks, and finished in about 19 seconds. |
+| `./psc.sh check` | The firewall check, the roles for using the VM, and the workspace check all passed. |
+| `./psc.sh stop` with the tunnel's Chrome open | The proxy opened 2.8 seconds after launch, and the workspace answered 303. `stop` closed the tunnel, and the tunnel's Chrome quit 1.9 seconds after `stop` started, recording its exit as `SessionEnded`. No IAP tunnel process was left, and the VM was `STOPPING`. |
+| Reopening right after that close, then Ctrl-C | The tunnel waited while the VM was `STOPPING`, started it, and opened the proxy 91.5 seconds after launch, after three retries while the VM was still starting; the workspace answered 303. Ctrl-C, sent through a pseudo-terminal, closed the tunnel with exit 130 in 2.0 seconds; the tunnel's Chrome quit, and the VM was `STOPPING` again. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
-- `test-iam` against Google (simulated answers only), and `down` keeping the firewall rule while another VM carries its tag (a stand-in for gcloud only)
+- `test-iam` with an account that lacks permissions (simulated answers only; the live run's account had them all), and `down` keeping the firewall rule while another VM carries its tag (a stand-in for gcloud only)
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects
-- A VM without host keys in its guest attributes, a fresh Chrome start by `tunnel`, and `rdp`
+- A VM without host keys in its guest attributes, and `rdp`
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
 - Double-clicking `psc.cmd` and the shortcut (their command lines were run from PowerShell instead), and Ctrl-C in the tunnel's window
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
-- `psc.sh setup` with the real `test-iam` (a stand-in was used), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
-- On macOS: Cmd-Q and closing the window (the test sent SIGTERM), closing the Terminal window during a tunnel, reopening right after an `AUTO_STOP` close against a real VM, and `stop` or Ctrl-C quitting a real tunnel's Chrome (`close_tunnel_chrome` was tested on its own, above)
+- `psc.sh setup` creating a VM with the real `test-iam` (a stand-in was used; setup with an existing VM used the real one), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
+- On macOS: Cmd-Q and closing the window (the tests sent SIGTERM), and closing the Terminal window during a tunnel
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 - A second account that uses the VM with only the roles in the README's [Teammates who use the same VM](README.md#teammates-who-use-the-same-vm), and two people sharing a VM with `AUTO_STOP=1`
 - Windows 10 (the Windows tests ran on Windows 11)
