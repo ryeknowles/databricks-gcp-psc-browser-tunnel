@@ -174,6 +174,15 @@ The README rewritten as one guide for both platforms (commit c09e6e6) and the Wi
 | `psc.cmd` with no command, opened through the Windows shell from another folder | Opened the tunnel in 4.0 seconds; no `cmd` window was left after `stop`. |
 | `psc.cmd remove -Yes -RemoveKey` | Deleted the VM, the rule and the known hosts file, and took the key off OS Login. The project's own two firewall rules remained. |
 
+## Windows: creating the SSH key on the first run
+
+The earlier Windows runs made the SSH key beforehand. A user's first run of `4-Test-Workspace.ps1` with no key typed the passphrase, then failed six times with `remote username contains invalid characters`. `ssh-keygen`'s output had joined the user name that `Initialize-OsLoginKey` returns, so `ssh` was given the key art and the name as its user. The key and the cached name were right, so a second run worked.
+
+| Step | Result |
+|---|---|
+| The key step, old and new code, gcloud stood in for, no passphrase | Old: 18 lines came back and the `ssh` target began with `Generating public/private ed25519 key pair.` New: one string, `<user>@127.0.0.1`. The key path had a space. |
+| The new code in a real console | `ssh-keygen` asked for the passphrase as before (stopped there). |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`

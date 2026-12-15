@@ -258,8 +258,10 @@ function Initialize-OsLoginKey {
   if (-not (Test-Path -LiteralPath $key)) {
     Write-Step "Creating SSH key $key"
     New-Item -ItemType Directory -Force (Split-Path $key -Parent) | Out-Null
-    & ssh-keygen -t ed25519 -f $key -C "psc-browser-tunnel"
-    if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }
+    # Not `& ssh-keygen`: its output would join this function's return value, so the user
+    # name became the key art plus the name. Start-Process keeps the console for the prompt.
+    $kg = Start-Process ssh-keygen -ArgumentList "-t ed25519 -f `"$key`" -C psc-browser-tunnel" -NoNewWindow -Wait -PassThru
+    if ($kg.ExitCode -ne 0) { throw 'ssh-keygen failed' }
   }
   $pub = (Get-Content -LiteralPath "$key.pub" -Raw).Trim()
   $account = Get-ActiveAccount
