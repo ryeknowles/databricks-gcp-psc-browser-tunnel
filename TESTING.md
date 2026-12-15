@@ -155,6 +155,25 @@ Tested on 2026-12-15 from macOS against the same workspace and transit VPC, with
 | `./psc.sh stop` with the tunnel's Chrome open | The proxy opened 2.8 seconds after launch, and the workspace answered 303. `stop` closed the tunnel, and the tunnel's Chrome quit 1.9 seconds after `stop` started, recording its exit as `SessionEnded`. No IAP tunnel process was left, and the VM was `STOPPING`. |
 | Reopening right after that close, then Ctrl-C | The tunnel waited while the VM was `STOPPING`, started it, and opened the proxy 91.5 seconds after launch, after three retries while the VM was still starting; the workspace answered 303. Ctrl-C, sent through a pseudo-terminal, closed the tunnel with exit 130 in 2.0 seconds; the tunnel's Chrome quit, and the VM was `STOPPING` again. |
 
+## Windows: the README's Windows steps, 2026-12-15
+
+The README rewritten as one guide for both platforms (commit c09e6e6) and the Windows changes of commit 8d05c66, which had been written on macOS, run on Windows 11 against the same workspace and transit VPC. A new test VM and firewall rule, removed afterwards; the shortcuts deleted.
+
+| Step | Result |
+|---|---|
+| Static checks | Every script in `windows` parses, ASCII only |
+| `3-Test-Iam.ps1` against Google, `AUTO_STOP=1` | 27 permissions, all OK, including `compute.instances.start` and `compute.instances.stop`, marked `(AUTO_STOP=1)`. `-Scripts 4,5,6` as one string, as `psc.cmd` passes it through `powershell.exe -File`, checked only those scripts. `-Scripts 9` first stopped with PowerShell's error record; it now prints one `FAIL` line and exits 1. |
+| `3-Test-Iam.ps1` with simulated answers, five cases | No roles, `-Scripts 4,5,6`, `AUTO_STOP=0`: the fix is `roles/compute.osLogin` and `roles/iap.tunnelResourceAccessor`, then optional `roles/compute.viewer` and `roles/compute.instanceAdmin`, as in the README. The same with `AUTO_STOP=1`: start and stop fail, and the fix is `roles/compute.instanceAdmin` and the IAP role. `-Scripts 2,4,5,6` (what `setup` and `check` use): `roles/compute.viewer` moves into the required fix. Only start missing with `AUTO_STOP=0`: a warning and exit 0. Only stop missing with `AUTO_STOP=1`: exit 1. |
+| A missing OpenSSH client | With `ssh` taken off `PATH`, `0-Find-Settings.ps1` still found the settings, then exited 1 with `Missing: the OpenSSH client`; `psc.cmd setup` stopped after step 1. It also printed `Next: .\windows\3-Test-Iam.ps1` just before saying what was missing; that line now shows only when nothing is. |
+| `psc.cmd setup <project> -Project <project>`, every prompt at its default, no VM, no `AUTO_STOP` line | Found the settings, checked every role (no VM yet), created the rule and the VM, passed the firewall check, waited for the new VM's host keys and passed the workspace check, wrote `AUTO_STOP=0`, created both shortcuts and opened the tunnel: 84 seconds from launch to an open proxy. The workspace answered 303 through it. |
+| `psc.cmd setup` again, VM running, tunnel open | Said the VM already exists and checked only the roles for using it; skipped the `AUTO_STOP` question, since the file had the line; opened another Chrome window on the open tunnel. 33 seconds, exit 0. |
+| `psc.cmd check`, then with `AUTO_STOP=1` | Firewall, roles (`-Scripts 2,4,5,6`) and workspace passed; with `AUTO_STOP=1` the roles check also covered `compute.instances.stop`. |
+| `psc.cmd status`, `path` | `status` showed the VM, the tunnel and its Chrome. `path` counted 3 connections from the VM to the endpoint while the tunnel's Chrome had the workspace open, and both SSH sessions from IAP's range. |
+| `psc.cmd stop` | Closed the tunnel and its Chrome (11 processes); port 1080 free. |
+| The Desktop shortcut, opened through the Windows shell | The proxy opened 4.0 seconds later, from the settings file the shortcut names; the workspace answered 303. `stop` closed it and its Chrome. |
+| `psc.cmd` with no command, opened through the Windows shell from another folder | Opened the tunnel in 4.0 seconds; no `cmd` window was left after `stop`. |
+| `psc.cmd remove -Yes -RemoveKey` | Deleted the VM, the rule and the known hosts file, and took the key off OS Login. The project's own two firewall rules remained. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -162,14 +181,13 @@ Tested on 2026-12-15 from macOS against the same workspace and transit VPC, with
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects
 - A VM without host keys in its guest attributes, and `rdp`
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
-- Double-clicking `psc.cmd` and the shortcut (their command lines were run from PowerShell instead), and Ctrl-C in the tunnel's window
+- Ctrl-C in the Windows tunnel's window, and a real mouse double-click of `psc.cmd` and the shortcut (they were opened through the Windows shell, as a double-click opens them, from a script)
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
 - `psc.sh setup` creating a VM with the real `test-iam` (a stand-in was used; setup with an existing VM used the real one), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
 - On macOS: Cmd-Q and closing the window (the tests sent SIGTERM), and closing the Terminal window during a tunnel
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 - A second account that uses the VM with only the roles in the README's [Teammates who use the same VM](README.md#teammates-who-use-the-same-vm), and two people sharing a VM with `AUTO_STOP=1`
 - Windows 10 (the Windows tests ran on Windows 11)
-- The 2026-12-15 Windows changes: `3-Test-Iam.ps1` checking start and stop, `psc.cmd setup` and `check` checking only the roles for using an existing VM, `0-Find-Settings.ps1` failing when the OpenSSH client or Chrome is missing, and `3-Test-Iam.ps1 -Scripts` now taking text split on commas, both typed in PowerShell and passed through `powershell.exe -File` (written on macOS, where PowerShell wasn't available)
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder

@@ -244,7 +244,7 @@ Chrome takes the proxy settings when it starts the profile in `CHROME_PROFILE_DI
 
 To run a Windows script directly, either allow scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or start it with `powershell -ExecutionPolicy Bypass -File`. Scripts from a ZIP download are marked as coming from the internet; `Get-ChildItem .\windows | Unblock-File` clears that. In PowerShell, `$env:DRY_RUN = '1'` turns on dry runs and `Remove-Item Env:DRY_RUN` turns them off.
 
-For someone who only uses a VM that someone else created, with no roles yet, `test-iam --commands check,tunnel,test-path` (`3-Test-Iam.ps1 -Scripts 4,5,6`) prints this fix, after its WARN lines and before optional grants of `roles/compute.viewer`, for the host keys, and `roles/compute.instanceAdmin`, to start a stopped VM. The output is from the bash version with simulated answers:
+For someone who only uses a VM that someone else created, with no roles yet, `test-iam --commands check,tunnel,test-path` (`3-Test-Iam.ps1 -Scripts 4,5,6`) prints this fix, after its WARN lines and before optional grants of `roles/compute.viewer`, for the host keys, and `roles/compute.instanceAdmin`, to start a stopped VM. The output is from the bash version with simulated answers; `3-Test-Iam.ps1` gives the same fix:
 
 ```
 ==> Fix: grant user:you@example.com these 2 roles, and no others

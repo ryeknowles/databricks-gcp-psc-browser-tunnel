@@ -70,6 +70,9 @@ else { Write-Bad 'Google Chrome not found. Install it from https://www.google.co
 
 # A missing OpenSSH client or Chrome doesn't stop the search, so the settings still get
 # written, but the run then fails, and setup stops there.
+# The next step, unless a missing tool comes first.
+function Write-Next { if (-not $script:missingTools.Count) { Write-Step $next } }
+
 function Exit-FindSettings {
   if ($script:missingTools.Count) {
     $them = if ($script:missingTools.Count -gt 1) { 'them' } else { 'it' }
@@ -251,12 +254,12 @@ foreach ($k in $new.Keys) {
 }
 
 $next = 'Next: .\windows\3-Test-Iam.ps1 to check your roles, then .\windows\1-New-JumpVm.ps1'
-if (-not $changes) { Write-Ok 'The file already has these values'; Write-Step $next; Exit-FindSettings }
+if (-not $changes) { Write-Ok 'The file already has these values'; Write-Next; Exit-FindSettings }
 if (-not ($Save -or (Read-YesNo "Write them to $target?"))) {
   Write-Step 'Not written. Run again with -Save, or copy the values into the file.'
   Exit-FindSettings
 }
 
 Write-SettingsFile -Values $new -Header "# Written by windows\0-Find-Settings.ps1 on $(Get-Date -Format yyyy-MM-dd)."
-Write-Step $next
+Write-Next
 Exit-FindSettings

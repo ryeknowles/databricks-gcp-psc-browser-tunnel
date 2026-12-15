@@ -40,7 +40,8 @@ $wanted = @()
 foreach ($v in @($Scripts -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
   $n = 0
   if (-not [int]::TryParse($v, [ref]$n) -or -not $scriptNames.ContainsKey($n)) {
-    throw "Unknown script number $v for -Scripts; use $((@($scriptNames.Keys) | Sort-Object) -join ', ')"
+    Write-Bad "Unknown script number $v for -Scripts; use $((@($scriptNames.Keys) | Sort-Object) -join ', ')"
+    exit 1
   }
   $wanted += $n
 }
