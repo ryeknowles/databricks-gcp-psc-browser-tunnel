@@ -118,7 +118,7 @@ The proxy opens in about 2 to 4 seconds when the VM is running, about 40 to 50 s
 - **Closing.** On Windows, closing the tunnel's Chrome windows closes the tunnel. On Linux, Chrome normally exits when its last window closes, and that closes the tunnel. On macOS, Chrome keeps running without windows, so quit it with Cmd-Q. Ctrl-C in the tunnel's terminal or PowerShell window, or `stop` from another one, also closes the tunnel, and then quits the tunnel's Chrome, whose proxy is gone (tested with `stop` on macOS and Windows, and Ctrl-C on macOS). You can minimize the tunnel's window.
 - **Dropped connections.** The tunnel reconnects by itself (tested by ending its `ssh`, not yet with a real sleep or network change).
 - **More windows.** Running it again while the tunnel is open opens another Chrome window.
-- **`AUTO_STOP=1`** in the settings stops the VM when the tunnel closes and starts it again the next time, so you pay mostly for the disk. `./psc.sh start --keep-vm` leaves it running this once. Leave `AUTO_STOP` off on a VM that several people use: closing any one tunnel stops the VM for everyone.
+- **`AUTO_STOP=1`** in the settings stops the VM when the tunnel closes and starts it again the next time, so you pay mostly for the disk. `./psc.sh start --keep-vm` leaves it running this once. Leave `AUTO_STOP` off on a VM that several people use: closing any one tunnel stops the VM for everyone. Stopping deletes nothing; see [Updating and removing](#updating-and-removing) to remove the VM and the rest.
 
 | `./psc.sh` command | What it does |
 |---|---|
@@ -290,7 +290,48 @@ For a Windows Server jump VM instead, set `IMAGE_PROJECT=windows-cloud`, `IMAGE_
 
 **Updating.** Run `git pull` in your copy. Your settings file and shortcut stay as they are. With a new ZIP download instead, copy `psc-browser-tunnel.env` into the new folder and run `shortcut` there, since the shortcut opens the folder it was made from.
 
-**Removing.** `./psc.sh remove --remove-key` (`.\psc.cmd remove -RemoveKey`) deletes the VM, the firewall rule unless another VM carries its tag, and the VM's known hosts file, and takes your key off OS Login. It leaves the settings file, the shortcut, the key file (`SSH_KEY`), the Chrome profile in `~/.psc-browser-tunnel`, and the APIs that `up` turned on; delete or turn them off by hand when you no longer need them.
+**Closing isn't removing.** Closing the tunnel (quitting its Chrome, Ctrl-C, or `stop`) deletes nothing. With `AUTO_STOP=1` it stops the VM, which took about 45 seconds in the tests; the stopped VM's disk still costs about $0.40 a month, and the firewall rule and your OS Login key stay.
+
+**Removing.** Close the tunnel first, then:
+
+1. **The Google Cloud resources.** `./psc.sh remove --yes --remove-key` (Windows: `.\psc.cmd remove -Yes -RemoveKey`) deletes the VM and its boot disk, the firewall rule unless another VM carries its tag, and the VM's known hosts file, and takes your key off OS Login. Without `--remove-key` (`-RemoveKey`) the key stays in your OS Login profile until `OS_LOGIN_KEY_TTL` runs out, one day by default.
+2. **The files on your computer**, which `remove` keeps:
+
+   | What | macOS and Linux | Windows |
+   |---|---|---|
+   | Settings, and the copy `setup` keeps when it changes them | `psc-browser-tunnel.env` and `psc-browser-tunnel.env.bak` in your copy | the same |
+   | The SSH key (`SSH_KEY`) | `~/.ssh/psc_jump` and `psc_jump.pub` | `~\.ssh\psc_jump` and `psc_jump.pub` |
+   | The Chrome profile (`CHROME_PROFILE_DIR`) and saved state: the OS Login user and the VM's host keys | `~/.psc-browser-tunnel` | `~\.psc-browser-tunnel` |
+   | Shortcuts | macOS: `~/Desktop/Databricks via <VM_NAME>.command` and `~/Applications/Databricks via <VM_NAME>.app`. Linux: `~/.local/share/applications/databricks-via-<VM_NAME>.desktop` and its copy on the Desktop | `Databricks via <VM_NAME>.lnk` on the Desktop and in the Start menu |
+   | The IAP tunnel's logs | `$TMPDIR/psc-browser-tunnel` (`/tmp` on Linux) | `$env:TEMP\psc-browser-tunnel` |
+
+   With the default names, on Windows, from your copy:
+
+   ```powershell
+   Remove-Item psc-browser-tunnel.env, psc-browser-tunnel.env.bak, ~\.ssh\psc_jump, ~\.ssh\psc_jump.pub -ErrorAction SilentlyContinue
+   Remove-Item -Recurse ~\.psc-browser-tunnel, "$env:TEMP\psc-browser-tunnel" -ErrorAction SilentlyContinue
+   Remove-Item "$([Environment]::GetFolderPath('Desktop'))\Databricks via psc-jump-vm.lnk", "$([Environment]::GetFolderPath('Programs'))\Databricks via psc-jump-vm.lnk" -ErrorAction SilentlyContinue
+   ```
+
+   On macOS:
+
+   ```bash
+   rm -f psc-browser-tunnel.env psc-browser-tunnel.env.bak ~/.ssh/psc_jump ~/.ssh/psc_jump.pub
+   rm -rf ~/.psc-browser-tunnel "${TMPDIR:-/tmp}/psc-browser-tunnel" ~/Desktop/"Databricks via psc-jump-vm.command" ~/Applications/"Databricks via psc-jump-vm.app"
+   ```
+
+   `~/.psc-browser-tunnel` holds the Chrome profiles of every `VM_NAME` you've used; to remove one, delete only its `chrome-<VM_NAME>` folder and `known_hosts-<VM_NAME>`. Keep the key file if another settings file uses the same `SSH_KEY`.
+3. **The APIs** that `up` turned on (`compute`, `iap`, and `oslogin`) stay on. Other resources in the project usually need them; turn them off only in a project made for the tunnel.
+
+To check that nothing is left, with your settings' names. None of these should print a name or a key; with no VMs left in the project, the first prints only a warning about its filter:
+
+```
+gcloud compute instances list --project PROJECT --filter="name=psc-jump-vm" --format="value(name)"
+gcloud compute firewall-rules list --project NETWORK_PROJECT --filter="name=allow-iap-ingress-22-3389" --format="value(name)"
+gcloud compute os-login describe-profile --project PROJECT --format=json | grep psc-browser-tunnel
+```
+
+On Windows, use `Select-String psc-browser-tunnel` in place of `grep psc-browser-tunnel`.
 
 ## Troubleshooting
 

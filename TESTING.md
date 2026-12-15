@@ -182,6 +182,8 @@ The earlier Windows runs made the SSH key beforehand. A user's first run of `4-T
 |---|---|
 | The key step, old and new code, gcloud stood in for, no passphrase | Old: 18 lines came back and the `ssh` target began with `Generating public/private ed25519 key pair.` New: one string, `<user>@127.0.0.1`. The key path had a space. |
 | The new code in a real console | `ssh-keygen` asked for the passphrase as before (stopped there). |
+| The user's own run after the fix, from no key | Passed. Closing the tunnel's Chrome closed the tunnel (normal exit, port free) and, with `AUTO_STOP=1`, stopped the VM: the stop took 47 seconds. The firewall rule and the OS Login key stayed, as documented. |
+| `psc.cmd remove -Yes`, then the README's removal steps | Deleted the VM and the rule; the key stayed in OS Login until `remove -Yes -RemoveKey`. The README's Windows commands then removed the settings and `.bak`, the key files, `~\.psc-browser-tunnel` and the logs in `$env:TEMP`; stand-in shortcuts were removed too, and a second run on nothing printed nothing. The macOS commands, run in a stand-in home folder, removed the same and kept another key. The README's checks printed no names or keys. |
 
 ## Not tested
 
