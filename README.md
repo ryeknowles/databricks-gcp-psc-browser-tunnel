@@ -98,6 +98,8 @@ Or download the ZIP from GitHub, extract it, and double-click `psc.cmd`. `psc.cm
 `setup` runs these steps in order, with the same questions on both platforms, and stops when a step fails, saying what to fix:
 
 1. **Settings** (`find-settings`, `0-Find-Settings.ps1`). It checks that gcloud, the OpenSSH client, and Chrome are installed, offers `gcloud auth login` if no account is logged in, and searches the projects you can see for inbound PSC endpoints to Databricks, then for the VM's subnet and the workspace URL in the `gcp.databricks.com` private zone. Where there's a choice, it shows a numbered list; Enter takes the first (for the account, the active one). It asks which project the VM goes in (Enter for the endpoint's project; with Shared VPC, give the service project), shows the values, and writes `psc-browser-tunnel.env` when you say yes. To skip the search, name the project: `./psc.sh setup <project>`. If the OpenSSH client or Chrome is missing, it still finds the settings and offers to write them, then setup stops there until you install it.
+
+   When `psc-browser-tunnel.env` already has every required setting (`PROJECT`, `REGION`, `NETWORK`, `SUBNET`, and `WORKSPACE_URL`), typed by hand or found by an earlier run, setup checks the tools, shows the values, and asks `Use these settings?`. Enter uses them as they are, with the account in `GCLOUD_ACCOUNT` or gcloud's active one; `n` searches again. Naming a project searches without asking. If a search fails and the file has every required setting, setup offers to go on with the file instead. So when the search can't find your settings, [type them into the file](#entering-the-settings-yourself) and run `setup` again.
 2. **Roles** (`test-iam`, `3-Test-Iam.ps1`). If the VM already exists and your account can see it, it checks only the roles for using it. If a role is missing, it prints the commands that grant just what's needed, and setup stops until someone grants them.
 3. **The VM** (`up`, `1-New-JumpVm.ps1`), after asking. If it already exists, setup leaves it as it is.
 4. **Checks** (`test-firewall` and `check`, `2-Test-Firewall.ps1` and `4-Test-Workspace.ps1`). `check` waits for a new VM to start SSH and publish its host keys.
@@ -122,7 +124,7 @@ The proxy opens in about 2 to 4 seconds when the VM is running, about 40 to 50 s
 
 | `./psc.sh` command | What it does |
 |---|---|
-| `setup [project]` | The first run, above |
+| `setup [project]` | The first run, above. Uses a settings file that already has every required setting, after asking. |
 | `start`, or no command | Opens the tunnel and Chrome. With no command and no settings file yet, it runs `setup` instead. `--no-browser` opens only the proxy; `--keep-vm` leaves the VM running when `AUTO_STOP=1`. |
 | `stop` | Closes the tunnel that's open in another window, and the tunnel's Chrome |
 | `status` | The settings file, the workspace, whether the VM is running, and whether the tunnel and its Chrome are open |
@@ -171,6 +173,17 @@ Someone who uses a VM that already exists needs fewer roles: `check` checks only
 | `OS_LOGIN_KEY_TTL` | | `1d` | How long the key stays in your OS Login profile. Empty (`OS_LOGIN_KEY_TTL=`) means no expiry. |
 | `DRY_RUN` | | `0` | `1` makes `up` and `down` print their changes instead of making them |
 | `AUTO_STOP` | | `0` | `1` stops the VM when the tunnel closes and starts it again the next time |
+
+### Entering the settings yourself
+
+The search covers the usual layouts. Type the settings into `psc-browser-tunnel.env` yourself when it can't find them, for example:
+
+- an inbound endpoint on a network that also has a relay (`ngrok`) endpoint, which the search takes for a back-end pair;
+- the `gcp.databricks.com` private zone in another project (bound across projects or through DNS peering);
+- a project you can't list;
+- a value the search never sets: the zone (it takes `<REGION>-b`), the VM's name, machine type, labels, network tag, firewall rule name, or a `KMS_KEY`.
+
+Copy `psc-browser-tunnel.env.example` to `psc-browser-tunnel.env`, fill in at least `PROJECT`, `REGION`, `NETWORK`, `SUBNET`, and `WORKSPACE_URL` (and `NETWORK_PROJECT` with Shared VPC), and run `setup`. It shows the values and uses them when you press Enter, then checks your roles, creates the VM, and runs the checks as usual. Running `settings` (`find-settings`) later replaces only the values it finds, after showing them with their old values and asking; the rest of the file stays as you typed it.
 
 ### Finding the values by hand
 
@@ -230,7 +243,7 @@ Chrome takes the proxy settings when it starts the profile in `CHROME_PROFILE_DI
 
 | Command | Windows script | What it does | Changes |
 |---|---|---|---|
-| `find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto]` | `0-Find-Settings.ps1` | Checks this computer and the gcloud login. Finds the inbound endpoint, in the project you name or in every project you can see; the subnets in its region; and the workspace URL and region from the `gcp.databricks.com` zone attached to that network, warning about a missing `dp-` or `psc-auth` record. An endpoint to `plproxy` counts as inbound unless its network also has one to `ngrok`, which marks a back-end pair. Asks when there's a choice, then writes or updates the settings file. `--project` sets the VM project, `--save` writes without asking, `--auto` asks nothing. | Writes only the local settings file |
+| `find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto] [--use-file]` | `0-Find-Settings.ps1` | Checks this computer and the gcloud login. Finds the inbound endpoint, in the project you name or in every project you can see; the subnets in its region; and the workspace URL and region from the `gcp.databricks.com` zone attached to that network, warning about a missing `dp-` or `psc-auth` record. An endpoint to `plproxy` counts as inbound unless its network also has one to `ngrok`, which marks a back-end pair. Asks when there's a choice, then writes or updates the settings file. `--project` sets the VM project, `--save` writes without asking, `--auto` asks nothing, and `--use-file` (which `setup` passes) offers a settings file that already has every required setting, before the search and in place of a failed one. | Writes only the local settings file |
 | `up` | `1-New-JumpVm.ps1` | Enables whichever of the Compute Engine, IAP, and OS Login APIs are off. Creates the firewall rule `allow-iap-ingress-22-3389` (tcp:22 and tcp:3389 from IAP's range, `35.235.240.0/20`, to VMs tagged `iap-jump`) and the VM, with `enable-guest-attributes=TRUE` so it publishes its SSH host keys. Lists the region's PSC endpoints to Databricks service attachments. Skips anything that already exists. | Google Cloud |
 | `test-firewall` | `2-Test-Firewall.ps1` | Reads the rules and policies that apply to the VM's network interface: hierarchical firewall policies, then regional system firewall policies, then VPC firewall rules and network firewall policies in the VPC's enforcement order. Says whether tcp:22 from IAP's range, and tcp:443 to the PSC endpoints, is allowed, and by which rule. Rules that match on FQDNs, address groups, regions, threat intelligence, secure tags, or network context show as `unknown`. | Nothing |
 | `test-iam [--commands up,check,...] [--member group:...] [--terraform]` | `3-Test-Iam.ps1` | Asks Google Cloud (`testIamPermissions`) which of the permissions each step needs your account has, on the VM project, the network project, and the subnet. When some are missing, it prints the grants that fix them: the fewest, smallest predefined roles that cover only what's missing, each on the narrowest resource. `--commands` (`-Scripts 4,5,6`) checks only some steps, `--member` writes the fix for a group, and `--terraform` writes it as Terraform. `check` uses it for the steps of using the VM, and so does `setup` once the VM exists. A role granted on a single VM doesn't show up. | Nothing |
@@ -352,8 +365,8 @@ On Windows, use `Select-String psc-browser-tunnel` in place of `grep psc-browser
 | `Request is prohibited by organization's policy`, with a `vpcServiceControlsUniqueIdentifier` | The project is inside a VPC Service Controls perimeter that doesn't allow this request from your computer. An ingress rule that allows your identity to call the APIs these commands use, such as `compute.googleapis.com` and `iaptunnel.googleapis.com` (IAP for TCP), lets it through |
 | `... cannot be loaded because running scripts is disabled on this system` | PowerShell's execution policy; use `psc.cmd`, or see [Steps](#steps). If Group Policy sets the policy, ask its administrator. |
 | `path` says nothing listens on `127.0.0.1:1080` | Open the tunnel first, in another window |
-| Setup finds no endpoint or no zone | The endpoint is in a project your account can't list, or the `gcp.databricks.com` zone is in another project; name the project (`./psc.sh setup <project>`), or fill in the settings by hand |
-| Setup calls your inbound endpoint a back end | Its network also has an endpoint to the relay (`ngrok`) attachment; fill in the settings by hand |
+| Setup finds no endpoint or no zone | The endpoint is in a project your account can't list, or the `gcp.databricks.com` zone is in another project; name the project (`./psc.sh setup <project>`), or [enter the settings yourself](#entering-the-settings-yourself) and run `setup` again; it uses them |
+| Setup calls your inbound endpoint a back end | Its network also has an endpoint to the relay (`ngrok`) attachment; [enter the settings yourself](#entering-the-settings-yourself) and run `setup` again; it uses them |
 | `Missing from ...` or `No settings file at ...` | Run `./psc.sh settings` (`.\psc.cmd settings`) |
 | `Port 1080 is in use by another program` | Set `SOCKS_PORT` to a free port in the settings file |
 | The Linux desktop shortcut doesn't start | Some desktops ask you to allow launching a `.desktop` file first (right-click it, then Allow Launching) |

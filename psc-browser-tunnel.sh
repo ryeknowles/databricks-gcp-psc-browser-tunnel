@@ -17,8 +17,9 @@
 #
 # Commands:
 #     setup [find-settings options]
-#                     First run: settings, roles, VM, checks; then a shortcut and the tunnel
-#   0 find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto]
+#                     First run: settings (a complete file is used as it is), roles, VM,
+#                     checks; then a shortcut and the tunnel
+#   0 find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto] [--use-file]
 #                     Check this computer, find the inbound endpoint (searching your projects
 #                     when none is named), the subnet and the workspace, and write the settings
 #   1 up              Enable the APIs, create the IAP firewall rule (tcp:22 and tcp:3389) and the VM
@@ -856,7 +857,9 @@ cmd_down() {
 
 cmd_setup() {
   step "Setup 1 of 5: settings"
-  "$SELF_PATH" find-settings "$@" || return 1
+  # --use-file: a settings file that already has every required setting, typed by hand or
+  # found before, is offered as it is, and in place of a search that fails.
+  "$SELF_PATH" find-settings "$@" --use-file || return 1
   # find-settings may have written the file; a fresh run reads it.
   exec "$SELF_PATH" _setup2
 }

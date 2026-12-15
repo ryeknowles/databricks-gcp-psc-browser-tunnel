@@ -2,7 +2,8 @@
 # needs no execution policy change. Double-clicking psc.cmd runs setup the first time and
 # opens the tunnel after that.
 #
-#   .\psc.cmd setup       first run: settings, roles, VM, checks; then offers a shortcut and opens the tunnel
+#   .\psc.cmd setup       first run: settings (a complete file is used as it is), roles, VM, checks;
+#                         then offers a shortcut and opens the tunnel
 #   .\psc.cmd             open the tunnel (setup when there are no settings yet)
 #   .\psc.cmd stop        close the tunnel open in another window
 #   .\psc.cmd status      settings file, VM, tunnel and Chrome
@@ -105,7 +106,9 @@ function Stop-Tunnel {
 
 function Invoke-Setup {
   Write-Step 'Setup 1 of 5: settings'
-  if ((Invoke-Step '0-Find-Settings.ps1' $Rest) -ne 0) { return 1 }
+  # -UseFile: a settings file that already has every required setting, typed by hand or found
+  # before, is offered as it is, and in place of a search that fails.
+  if ((Invoke-Step '0-Find-Settings.ps1' (@($Rest) + '-UseFile')) -ne 0) { return 1 }
   # 0-Find-Settings may have written the file; read it again.
   $script:S = Read-PscSettings
   if (-not (Test-Path -LiteralPath $S['CONFIG_FILE'])) { Write-Bad 'No settings file was written; setup stops here'; return 1 }
@@ -170,7 +173,7 @@ switch ($Command.ToLower()) {
   'remove'   { $rc = Invoke-Step '7-Remove-JumpVm.ps1' $Rest }
   'settings' { $rc = Invoke-Step '0-Find-Settings.ps1' $Rest }
   default    {
-    Get-Content -LiteralPath $MyInvocation.MyCommand.Path | Select-Object -Skip 4 -First 11 | ForEach-Object { $_ -replace '^# ?', '' }
+    Get-Content -LiteralPath $MyInvocation.MyCommand.Path | Select-Object -Skip 4 -First 12 | ForEach-Object { $_ -replace '^# ?', '' }
     if ($Command -notin 'help', '-h', '/?', '--help') { $rc = 1 }
   }
 }

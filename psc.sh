@@ -2,7 +2,8 @@
 # macOS and Linux: one command for psc-browser-tunnel.sh, with the same commands as psc.cmd
 # on Windows.
 #
-#   ./psc.sh setup       first run: settings, roles, VM, checks; then offers a shortcut and opens the tunnel
+#   ./psc.sh setup       first run: settings (a complete file is used as it is), roles, VM, checks;
+#                        then offers a shortcut and opens the tunnel
 #   ./psc.sh             open the tunnel (setup when there are no settings yet)
 #   ./psc.sh stop        close the tunnel open in another terminal
 #   ./psc.sh status      settings file, VM, tunnel and Chrome
@@ -34,6 +35,6 @@ case "$cmd" in
   shortcut) exec "$tool" shortcut ;;
   remove) exec "$tool" down "$@" ;;
   settings) exec "$tool" find-settings "$@" ;;
-  help|-h|--help) sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  help|-h|--help) sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

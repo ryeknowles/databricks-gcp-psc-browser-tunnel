@@ -10,7 +10,7 @@ these additions: regional system firewall policies, rules that match on network 
 regional-plproxy endpoints kept out of the inbound ones, and gcloud's own error when a
 list fails (for example inside a VPC Service Controls perimeter).
 
-  psc_tunnel_checks.py find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto]
+  psc_tunnel_checks.py find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto] [--use-file]
   psc_tunnel_checks.py test-firewall
   psc_tunnel_checks.py test-iam [--commands up,check,...] [--member user:...] [--terraform]
   psc_tunnel_checks.py test-path-local
@@ -190,7 +190,7 @@ def _find_settings(argv):
     """Step 0, as windows/0-Find-Settings.ps1: check this computer, pick the gcloud account,
     find the inbound endpoint (searching your projects when none is named), the subnet and
     the workspace, ask when there's a choice, and write or update the settings file."""
-    save = auto = False
+    save = auto = use_file = False
     net_project = project = None
     it = iter(argv)
     for a in it:
@@ -198,12 +198,14 @@ def _find_settings(argv):
             save = True
         elif a == '--auto':
             auto = True
+        elif a == '--use-file':
+            use_file = True
         elif a == '--project':
             project = next(it, None)
         elif a.startswith('--project='):
             project = a.split('=', 1)[1]
         elif a.startswith('-'):
-            die(f'unknown option {a}; usage: find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto]')
+            die(f'unknown option {a}; usage: find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto] [--use-file]')
         elif not net_project:
             net_project = a
         else:
@@ -263,6 +265,42 @@ def _find_settings(argv):
         bad('Google Chrome not found. Install it from https://www.google.com/chrome/')
         MISSING_TOOLS.append('Google Chrome')
 
+    # --- A settings file that's already complete
+    # Settings typed by hand, or found before, are used as they are when setup offers them
+    # (--use-file), so a search that can't find them (an endpoint that looks like a back-end
+    # one, a DNS zone in another project) doesn't stop setup.
+    target = S.get('CONFIG') or 'psc-browser-tunnel.env'
+    nxt = f"Next: {S.get('SELF', './psc-browser-tunnel.sh')} test-iam to check your roles, then {S.get('SELF', './psc-browser-tunnel.sh')} up"
+    required = ('PROJECT', 'REGION', 'NETWORK', 'SUBNET', 'WORKSPACE_URL')
+    file_complete = os.path.exists(target) and not [n for n in required if not S.get(n) or 'CHANGE-ME' in S.get(n, '')]
+    offer_file = use_file and file_complete
+    # Offered before the search only when no project was named; naming one asks for a search.
+    offer_first = offer_file and not net_project and not project
+
+    def next_step():
+        """The next step, unless a missing tool comes first."""
+        if not MISSING_TOOLS:
+            step(nxt)
+
+    def show_file():
+        for k in ('PROJECT', 'NETWORK_PROJECT', 'REGION', 'ZONE', 'NETWORK', 'SUBNET', 'WORKSPACE_URL'):
+            print(f"  {k:<17}{S.get(k, '')}")
+
+    def use_the_file():
+        ok('Using the settings in the file')
+        next_step()
+        sys.exit(0)
+
+    def stop_search():
+        """A search that fails ends here; with --use-file and a complete file, the file can be used instead."""
+        if not offer_file:
+            sys.exit(1)
+        step(f'{target} already has every required setting')
+        show_file()
+        if interactive and not yes('Go on with these settings?'):
+            sys.exit(1)
+        use_the_file()
+
     # --- gcloud account
     step('gcloud account')
     accounts = [a for a in (gcloud('auth', 'list', '--format=value(account)') or '').split() if a]
@@ -273,10 +311,18 @@ def _find_settings(argv):
         bad('Log in first: gcloud auth login')
         sys.exit(1)
     active = S.get('GCLOUD_ACCOUNT') or (gcloud('config', 'get-value', 'account') or '').strip()
-    account = choose('Account to use', accounts, lambda a: f'{a} (active)' if a == active else a,
-                     accounts.index(active) if active in accounts else 0)
+    active_at = accounts.index(active) if active in accounts else 0
+    # With the file as it is, the account is the one the other steps use: GCLOUD_ACCOUNT, or gcloud's active one.
+    account = accounts[active_at] if offer_first else \
+        choose('Account to use', accounts, lambda a: f'{a} (active)' if a == active else a, active_at)
     os.environ['CLOUDSDK_CORE_ACCOUNT'] = account
     ok(account)
+
+    if offer_first:
+        step(f'Settings in {target}')
+        show_file()
+        if not interactive or yes('Use these settings? Answer n to search your projects again'):
+            use_the_file()
 
     # --- Endpoints
     def endpoints(in_project, quiet=False):
@@ -321,15 +367,15 @@ def _find_settings(argv):
         projects = sorted(p for p in (gcloud('projects', 'list', '--format=value(projectId)') or '').split() if p)
         if not projects:
             bad(f"{account} can't list any projects. Run again with the project's ID: {S.get('SELF', 'psc-browser-tunnel.sh')} find-settings <project>")
-            sys.exit(1)
+            stop_search()
         if len(projects) > 40:
             if not interactive:
-                bad(f"{len(projects)} projects; run again with the project's ID"); sys.exit(1)
+                bad(f"{len(projects)} projects; run again with the project's ID"); stop_search()
             f = input(f"You can see {len(projects)} projects. Type the network project's ID, or part of it to search: ").strip()
             exact = [p for p in projects if p == f]
             projects = exact or [p for p in projects if f in p]
             if not projects:
-                bad(f"No project matches '{f}'"); sys.exit(1)
+                bad(f"No project matches '{f}'"); stop_search()
         gray(f'  {len(projects)} project(s); a few seconds each')
         os.environ['CLOUDSDK_CORE_DISABLE_PROMPTS'] = '1'  # don't offer to enable the Compute API where it's off
         found = []
@@ -343,16 +389,16 @@ def _find_settings(argv):
         if not found:
             bad(f"None of these projects has an inbound PSC endpoint that {account} can see. "
                 "If it's in a project you can't list, run again with its ID.")
-            sys.exit(1)
+            stop_search()
         picked = choose('Endpoint to use', accepted_first(found), ep_label)
         net_project = picked['project']
 
     step(f'PSC endpoints to Databricks in {net_project}')
     rows = endpoints(net_project)
     if rows is None:
-        bad(f'Listing the PSC endpoints in {net_project} failed: {gcloud_error_hint()}'); sys.exit(1)
+        bad(f'Listing the PSC endpoints in {net_project} failed: {gcloud_error_hint()}'); stop_search()
     if not rows:
-        bad(f'No PSC endpoints to service attachments in {net_project}'); sys.exit(1)
+        bad(f'No PSC endpoints to service attachments in {net_project}'); stop_search()
     print(f"  {'NAME':<34} {'REGION':<16} {'IP':<15} {'NETWORK':<24} {'STATUS':<10} KIND")
     for r in rows:
         print(f"  {r['name']:<34} {r['region']:<16} {r['ip']:<15} {r['network']:<24} {r['status']:<10} {r['kind']}")
@@ -360,8 +406,8 @@ def _find_settings(argv):
     if not front:
         bad('None of them is an inbound (front-end) endpoint; the browser tunnel needs one. An endpoint to plproxy '
             'on a network that also has a relay (ngrok) endpoint counts as back end; if yours is really inbound, '
-            'fill in the settings by hand.')
-        sys.exit(1)
+            'fill in the settings by hand; setup then uses them.')
+        stop_search()
     fe = next((r for r in front if picked and r['name'] == picked['name']), None) or \
         choose('Inbound endpoint to use', front, ep_label)
     if fe['status'] != 'ACCEPTED':
@@ -428,7 +474,6 @@ def _find_settings(argv):
         warn(f"Can't read project {project}; check the ID")
 
     # --- Settings file
-    target = S.get('CONFIG') or 'psc-browser-tunnel.env'
     existing = open(target).read().splitlines() if os.path.exists(target) else []
     file_values = {}
     for line in existing:
@@ -458,14 +503,13 @@ def _find_settings(argv):
         else:
             print(_c('32', f'  {k:<17}{v}   (new)')); changes += 1
 
-    nxt = f"Next: {S.get('SELF', './psc-browser-tunnel.sh')} test-iam to check your roles, then {S.get('SELF', './psc-browser-tunnel.sh')} up"
     if not changes:
-        ok('The file already has these values'); step(nxt); return
+        ok('The file already has these values'); next_step(); return
     if not (save or yes(f'Write them to {target}?')):
         step('Not written. Run again with --save, or copy the values into the file.'); return
 
     write_settings(new, f'# Written by psc-browser-tunnel.sh find-settings on {datetime.date.today().isoformat()}.')
-    step(nxt)
+    next_step()
 
 
 # --------------------------------------------------------------------------- step 2

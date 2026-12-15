@@ -14,12 +14,15 @@
 # -Project         the project for the jump VM; asked, with -NetworkProject as the default
 # -Save            write the file without asking
 # -Auto            ask nothing: take the first choice each time, and write only with -Save
+# -UseFile         (setup passes it) when the file already has every required setting, offer
+#                  to use it as it is; and when the search fails, offer it in place of the search
 
 param(
   [Parameter(Position = 0)][string]$NetworkProject,
   [string]$Project,
   [switch]$Save,
-  [switch]$Auto
+  [switch]$Auto,
+  [switch]$UseFile
 )
 
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
@@ -71,6 +74,7 @@ else { Write-Bad 'Google Chrome not found. Install it from https://www.google.co
 # A missing OpenSSH client or Chrome doesn't stop the search, so the settings still get
 # written, but the run then fails, and setup stops there.
 # The next step, unless a missing tool comes first.
+$next = 'Next: .\windows\3-Test-Iam.ps1 to check your roles, then .\windows\1-New-JumpVm.ps1'
 function Write-Next { if (-not $script:missingTools.Count) { Write-Step $next } }
 
 function Exit-FindSettings {
@@ -82,6 +86,32 @@ function Exit-FindSettings {
   exit 0
 }
 
+# --- A settings file that's already complete --------------------------------------------
+# Settings typed by hand, or found before, are used as they are when setup offers them
+# (-UseFile), so a search that can't find them (an endpoint that looks like a back-end one,
+# a DNS zone in another project) doesn't stop setup.
+$required = 'PROJECT', 'REGION', 'NETWORK', 'SUBNET', 'WORKSPACE_URL'
+$fileComplete = (Test-Path -LiteralPath $S['CONFIG_FILE']) -and
+  -not @($required | Where-Object { -not $S[$_] -or $S[$_] -match 'CHANGE-ME' }).Count
+$offerFile = $UseFile -and $fileComplete
+# Offered before the search only when no project was named; naming one asks for a search.
+$offerFirst = $offerFile -and -not $NetworkProject -and -not $Project
+function Show-FileSettings {
+  foreach ($k in 'PROJECT', 'NETWORK_PROJECT', 'REGION', 'ZONE', 'NETWORK', 'SUBNET', 'WORKSPACE_URL') {
+    Write-Host ('  {0,-17}{1}' -f $k, $S[$k])
+  }
+}
+# A search that fails ends here; with -UseFile and a complete file, the file can be used instead.
+function Stop-Search {
+  if (-not $offerFile) { exit 1 }
+  Write-Step "$($S['CONFIG_FILE']) already has every required setting"
+  Show-FileSettings
+  if ($interactive -and -not (Read-YesNo 'Go on with these settings?')) { exit 1 }
+  Write-Ok 'Using the settings in the file'
+  Write-Next
+  Exit-FindSettings
+}
+
 # --- gcloud account ----------------------------------------------------------------------
 Write-Step 'gcloud account'
 $accounts = @(Get-Gcloud auth list '--format=value(account)' | Where-Object { $_ })
@@ -91,9 +121,22 @@ if (-not $accounts -and (Read-YesNo 'No account is logged in to gcloud. Log in n
 }
 if (-not $accounts) { Write-Bad 'Log in first: gcloud auth login'; exit 1 }
 $active = if ($S['GCLOUD_ACCOUNT']) { $S['GCLOUD_ACCOUNT'] } else { "$(Get-Gcloud config get-value account)".Trim() }
-$account = Read-Choice 'Account to use' $accounts { param($a) if ($a -eq $active) { "$a (active)" } else { $a } } ([Math]::Max(0, [array]::IndexOf($accounts, $active)))
+$activeAt = [Math]::Max(0, [array]::IndexOf($accounts, $active))
+# With the file as it is, the account is the one the other steps use: GCLOUD_ACCOUNT, or gcloud's active one.
+$account = if ($offerFirst) { $accounts[$activeAt] } else {
+  Read-Choice 'Account to use' $accounts { param($a) if ($a -eq $active) { "$a (active)" } else { $a } } $activeAt }
 $env:CLOUDSDK_CORE_ACCOUNT = $account
 Write-Ok $account
+
+if ($offerFirst) {
+  Write-Step "Settings in $($S['CONFIG_FILE'])"
+  Show-FileSettings
+  if (-not $interactive -or (Read-YesNo 'Use these settings? Answer n to search your projects again')) {
+    Write-Ok 'Using the settings in the file'
+    Write-Next
+    Exit-FindSettings
+  }
+}
 
 # --- Endpoints ---------------------------------------------------------------------------
 function Get-Endpoints([string]$InProject) {
@@ -124,13 +167,13 @@ $picked = $null
 if (-not $NetworkProject) {
   Write-Step 'Searching your projects for inbound PSC endpoints to Databricks'
   $projects = @(Get-Gcloud projects list '--format=value(projectId)' '--sort-by=projectId' | Where-Object { $_ })
-  if (-not $projects) { Write-Bad "$account can't list any projects. Run again with the project's ID: .\windows\0-Find-Settings.ps1 <project>"; exit 1 }
+  if (-not $projects) { Write-Bad "$account can't list any projects. Run again with the project's ID: .\windows\0-Find-Settings.ps1 <project>"; Stop-Search }
   if ($projects.Count -gt 40) {
-    if (-not $interactive) { Write-Bad "$($projects.Count) projects; run again with the project's ID"; exit 1 }
+    if (-not $interactive) { Write-Bad "$($projects.Count) projects; run again with the project's ID"; Stop-Search }
     $f = Read-Host "You can see $($projects.Count) projects. Type the network project's ID, or part of it to search"
     $exact = @($projects | Where-Object { $_ -eq $f.Trim() })
     $projects = if ($exact) { $exact } else { @($projects | Where-Object { $_ -like "*$($f.Trim())*" }) }
-    if (-not $projects) { Write-Bad "No project matches '$f'"; exit 1 }
+    if (-not $projects) { Write-Bad "No project matches '$f'"; Stop-Search }
   }
   Write-Host "  $($projects.Count) project(s); a few seconds each" -ForegroundColor DarkGray
   $env:CLOUDSDK_CORE_DISABLE_PROMPTS = '1'   # don't offer to enable the Compute API where it's off
@@ -144,7 +187,7 @@ if (-not $NetworkProject) {
   Remove-Item Env:CLOUDSDK_CORE_DISABLE_PROMPTS
   if (-not $found) {
     Write-Bad "None of these projects has an inbound PSC endpoint that $account can see. If it's in a project you can't list, run again with its ID."
-    exit 1
+    Stop-Search
   }
   $found = @($found | Sort-Object @{ e = { $_.Status -ne 'ACCEPTED' } }, Project, Name)
   $picked = Read-Choice 'Endpoint to use' $found $epLabel
@@ -155,14 +198,14 @@ Write-Step "PSC endpoints to Databricks in $NetworkProject"
 $script:GcloudError = ''
 $rows = @(Get-Endpoints $NetworkProject)
 if (-not $rows) {
-  if ($script:GcloudError) { Write-Bad "Listing the PSC endpoints in $NetworkProject failed: $(Get-GcloudErrorHint)"; exit 1 }
-  Write-Bad "No PSC endpoints to service attachments in $NetworkProject"; exit 1
+  if ($script:GcloudError) { Write-Bad "Listing the PSC endpoints in $NetworkProject failed: $(Get-GcloudErrorHint)"; Stop-Search }
+  Write-Bad "No PSC endpoints to service attachments in $NetworkProject"; Stop-Search
 }
 $rows | Format-Table Name, Region, IP, Network, Status, Kind -AutoSize | Out-String -Width 200 | ForEach-Object { $_.TrimEnd() }
 $front = @($rows | Where-Object { $_.Kind -eq 'inbound' } | Sort-Object @{ e = { $_.Status -ne 'ACCEPTED' } }, Name)
 if (-not $front) {
-  Write-Bad 'None of them is an inbound (front-end) endpoint; the browser tunnel needs one. An endpoint to plproxy on a network that also has a relay (ngrok) endpoint counts as back end; if yours is really inbound, fill in the settings by hand.'
-  exit 1
+  Write-Bad 'None of them is an inbound (front-end) endpoint; the browser tunnel needs one. An endpoint to plproxy on a network that also has a relay (ngrok) endpoint counts as back end; if yours is really inbound, fill in the settings by hand; setup then uses them.'
+  Stop-Search
 }
 $fe = if ($picked) { $front | Where-Object { $_.Name -eq $picked.Name } | Select-Object -First 1 } else { Read-Choice 'Inbound endpoint to use' $front $epLabel }
 if ($fe.Status -ne 'ACCEPTED') { Write-Caution "$($fe.Name) is $($fe.Status), not ACCEPTED; register it in the Databricks account" }
@@ -253,7 +296,6 @@ foreach ($k in $new.Keys) {
   else { Write-Host ('  {0,-17}{1}   (new)' -f $k, $new[$k]) -ForegroundColor Green; $changes++ }
 }
 
-$next = 'Next: .\windows\3-Test-Iam.ps1 to check your roles, then .\windows\1-New-JumpVm.ps1'
 if (-not $changes) { Write-Ok 'The file already has these values'; Write-Next; Exit-FindSettings }
 if (-not ($Save -or (Read-YesNo "Write them to $target?"))) {
   Write-Step 'Not written. Run again with -Save, or copy the values into the file.'

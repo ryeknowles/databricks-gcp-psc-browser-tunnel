@@ -185,6 +185,19 @@ The earlier Windows runs made the SSH key beforehand. A user's first run of `4-T
 | The user's own run after the fix, from no key | Passed. Closing the tunnel's Chrome closed the tunnel (normal exit, port free) and, with `AUTO_STOP=1`, stopped the VM: the stop took 47 seconds. The firewall rule and the OS Login key stayed, as documented. |
 | `psc.cmd remove -Yes`, then the README's removal steps | Deleted the VM and the rule; the key stayed in OS Login until `remove -Yes -RemoveKey`. The README's Windows commands then removed the settings and `.bak`, the key files, `~\.psc-browser-tunnel` and the logs in `$env:TEMP`; stand-in shortcuts were removed too, and a second run on nothing printed nothing. The macOS commands, run in a stand-in home folder, removed the same and kept another key. The README's checks printed no names or keys. |
 
+## Setup with settings entered by hand
+
+`setup` now passes `-UseFile` (`--use-file`) to the settings step: a file with every required setting is shown and used after one question, and offered again when a search fails. Windows ran on Windows 11; the bash version's Python ran on Windows 11 through Git Bash, with a stand-in that let it start `gcloud.cmd` and treated stdin as a terminal for the answers.
+
+| Case | Windows | bash (`psc_tunnel_checks.py`) |
+|---|---|---|
+| Complete file, Enter | Used the file; no search; exit 0 | The same |
+| Complete file, `n` | Searched all 7 projects and offered the values found, marking what changed | The same |
+| Complete file, a project that doesn't exist | The search failed, then offered the file; Enter went on (exit 0), `n` stopped (exit 1) | The same |
+| File with `SUBNET=CHANGE-ME`, or no `-UseFile` (`settings`) | The failed search stopped setup, as before (exit 1) | The same |
+| Complete file, OpenSSH client missing | Used the file, then `Missing: the OpenSSH client`, exit 1, no `Next:` line | The same; `Next:` used to print here too, and now doesn't |
+| `psc.cmd setup` from a file typed by hand: the five required settings and test names, no `NETWORK_PROJECT`, `ZONE` or `AUTO_STOP` | Used the file, checked every role, created the rule and VM, passed the firewall and workspace checks, wrote `AUTO_STOP=0`, made both shortcuts and opened the tunnel: 77 seconds from launch to an open proxy; the workspace answered 303 through it. `stop` closed it and its Chrome; `remove -Yes -RemoveKey` deleted the VM, rule and key | Not run live |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -194,6 +207,7 @@ The earlier Windows runs made the SSH key beforehand. A user's first run of `4-T
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
 - Ctrl-C in the Windows tunnel's window, and a real mouse double-click of `psc.cmd` and the shortcut (they were opened through the Windows shell, as a double-click opens them, from a script)
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
+- `./psc.sh setup` with a settings file typed by hand, on macOS or Linux (its settings step ran on Windows only)
 - `psc.sh setup` creating a VM with the real `test-iam` (a stand-in was used; setup with an existing VM used the real one), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
 - On macOS: Cmd-Q and closing the window (the tests sent SIGTERM), and closing the Terminal window during a tunnel
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
