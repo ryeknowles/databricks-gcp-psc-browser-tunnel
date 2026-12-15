@@ -881,7 +881,7 @@ cmd_setup2() {
   step "Setup 5 of 5: convenience"
   if ! grep -q '^[[:space:]]*AUTO_STOP=' "$CONFIG"; then
     v=0
-    ask_yes "Stop the VM whenever you close the tunnel? It then costs about \$1 a month instead of \$13, and opening the tunnel takes about 40 seconds longer" N && v=1
+    ask_yes "Stop the VM whenever you close the tunnel? It then costs under \$1 a month instead of about \$13, and opening the tunnel takes about 40 seconds longer" N && v=1
     checks write-settings "AUTO_STOP=$v"
   fi
   ask_yes "Add a Desktop shortcut that opens the workspace through the tunnel?" Y && cmd_shortcut

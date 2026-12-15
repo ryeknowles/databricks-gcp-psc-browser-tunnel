@@ -129,7 +129,7 @@ function Invoke-Setup {
   Write-Step 'Setup 5 of 5: convenience'
   $file = @(Get-Content -LiteralPath $S['CONFIG_FILE'])
   if (-not ($file -match '^\s*AUTO_STOP=')) {
-    $auto = Read-YesNo 'Stop the VM whenever you close the tunnel? It then costs about $1 a month instead of $13, and opening the tunnel takes about 30 seconds longer' $false
+    $auto = Read-YesNo 'Stop the VM whenever you close the tunnel? It then costs under $1 a month instead of about $13, and opening the tunnel takes about 40 seconds longer' $false
     Write-SettingsFile -Values ([ordered]@{ AUTO_STOP = $(if ($auto) { '1' } else { '0' }) })
     $script:S = Read-PscSettings
   }

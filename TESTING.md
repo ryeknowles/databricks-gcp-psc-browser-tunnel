@@ -103,7 +103,7 @@ Tested on 2026-12-14 against the same workspace and transit VPC, with a new VM, 
 | A dropped connection | Killed the tunnel's `ssh`. The script said the connection dropped and `Reconnected` 4.8 seconds later; the workspace answered 303 again. |
 | `psc.sh stop`, with `AUTO_STOP=1` | The tunnel closed through its stop file 3.8 seconds later, with no `ssh` or IAP process left and port 1080 free. The VM reached `TERMINATED` about 50 seconds after the stop. |
 | Opening from a stopped VM | 45.5 seconds, and 39 seconds in a second run, from launch to an open proxy. Twice, IAP couldn't reach port 22 while the VM started (two retry warnings), and the next attempt went through. With `--keep-vm`, the VM kept running after `stop`. |
-| Quitting the tunnel's Chrome (SIGTERM to its main process) | The first run didn't notice: the check that looks for the tunnel's Chrome matched its own `awk` process, whose arguments held the profile path; fixed. Then the tunnel closed 5.1 seconds after Chrome quit, and the VM stopped (`AUTO_STOP=1`). Closing the window alone leaves Chrome running on macOS, so it doesn't close the tunnel there. |
+| Quitting the tunnel's Chrome (SIGTERM to its main process) | The first run didn't notice: the check that looks for the tunnel's Chrome matched its own `awk` process, whose arguments held the profile path; fixed. Then the tunnel closed 5.1 seconds after Chrome quit, and the VM stopped (`AUTO_STOP=1`). Closing the window alone leaves Chrome running on macOS (expected, not tested), so it doesn't close the tunnel there. |
 | The shortcut | `psc.sh shortcut` wrote the Desktop `.command` and the app. Opening the app started Terminal on the `.command`, which started the stopped VM and opened the proxy in 48 seconds; Chrome opened, and the workspace answered 303 through the proxy. `status` showed the tunnel and its Chrome; `stop` closed it. |
 | `psc.sh remove --yes --remove-key` | Deleted the VM and the rule, removed the known hosts file, took the key off OS Login, and deleted the record of the key. |
 | Renewing the OS Login key | With a throwaway key: added with `--ttl=10m`, then added again with `--ttl=1d`, its expiry stayed 10 minutes out; `ssh-keys update --ttl=2d` moved it. The script now renews a key that's already in the profile with `update`. Through `check`: added the key with no record of it, skipped the calls while the record was valid, and renewed the key once the record was deleted; the expiry moved forward. |
@@ -124,6 +124,14 @@ Tested on 2026-12-14 from Windows 11 against the same workspace and transit VPC,
 | Closing the tunnel's Chrome when the tunnel closes | With a three-window Chrome on a fresh profile, `Close-TunnelChrome` closed every window in about 2 seconds and Chrome recorded a normal exit, so it won't offer to restore pages. The first version sent `taskkill` without `/F`, which reported success and left Chrome running, so the forced end after 10 seconds did the work; it now closes the windows one at a time. Then a tunnel with two Chrome windows (the second from running `psc.cmd start` again): `psc.cmd stop` closed the tunnel and both windows in 2.3 seconds, with no tunnel process left and the other Chrome windows on the computer left alone. Closing the tunnel's Chrome window still closed the tunnel, 6.9 seconds later. |
 | New key | With no SSH key yet, `ssh-keygen` asks for a passphrase, as in the bash script. An automated run with no console waits there; the test created the key beforehand. |
 
+## macOS: closing the tunnel's Chrome
+
+Tested on 2026-12-14 on macOS, on its own: no VM, and a throwaway Chrome profile in place of the tunnel's.
+
+| Step | Result |
+|---|---|
+| `close_tunnel_chrome`, as `psc-browser-tunnel.sh` defines it | Chrome was started with the profile the way `tunnel` starts it, then started again; one main process remained, so the second start handed over to the first. The function found its main process and sent SIGTERM; Chrome exited 0.7 seconds later with no process left on the profile, and recorded its exit as `SessionEnded`, not `Crashed`. The other Chrome instances on the computer kept running. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -134,10 +142,10 @@ Tested on 2026-12-14 from Windows 11 against the same workspace and transit VPC,
 - Double-clicking `psc.cmd` and the shortcut (their command lines were run from PowerShell instead), and Ctrl-C in the tunnel's window
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
 - `psc.sh setup` with the real `test-iam` (a stand-in was used), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
-- `close_tunnel_chrome` in `psc-browser-tunnel.sh`, which quits the tunnel's Chrome when the tunnel closes (written on Windows, where the same change in the PowerShell scripts was tested)
-- On macOS: Cmd-Q and closing the window (the test sent SIGTERM), closing the Terminal window during a tunnel, and reopening right after an `AUTO_STOP` close against a real VM
+- On macOS: Cmd-Q and closing the window (the test sent SIGTERM), closing the Terminal window during a tunnel, reopening right after an `AUTO_STOP` close against a real VM, and `stop` or Ctrl-C quitting a real tunnel's Chrome (`close_tunnel_chrome` was tested on its own, above)
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
-
+- A second account that uses the VM with only the roles in the README's [Teammates who use the same VM](README.md#teammates-who-use-the-same-vm), and two people sharing a VM with `AUTO_STOP=1`
+- Windows 10 (the Windows tests ran on Windows 11)
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder
