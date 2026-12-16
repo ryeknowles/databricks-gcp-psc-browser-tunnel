@@ -216,7 +216,7 @@ py() { resolve_py; "$PY" "$@"; }
 checks() {
   SELF=$0
   export CONFIG SELF PROJECT NETWORK_PROJECT REGION WORKSPACE_REGION ZONE NETWORK SUBNET WORKSPACE_URL \
-    VM_NAME TAG SOCKS_PORT CHROME_PROFILE_DIR GCLOUD_ACCOUNT AUTO_STOP
+    VM_NAME TAG FW_RULE SOCKS_PORT CHROME_PROFILE_DIR GCLOUD_ACCOUNT AUTO_STOP
   py "$CHECKS" "$@"
 }
 
@@ -583,7 +583,7 @@ cmd_up() {
     --format='value(networkFirewallPolicyEnforcementOrder)'
   bg_read vm compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(name)'
   bg_read eps compute forwarding-rules list --project "$NETWORK_PROJECT" --regions "$REGION" \
-    --filter="target~serviceAttachments" --format="table(name,IPAddress,network.basename(),pscConnectionStatus)"
+    --filter="target~serviceAttachments" --format=json
   bg_join
 
   step "APIs in $PROJECT"
@@ -636,10 +636,8 @@ cmd_up() {
   fi
 
   step "PSC endpoints to Databricks service attachments in $NETWORK_PROJECT, $REGION"
-  local eps
-  eps=$(bg_out eps) || true
-  if [ -n "$eps" ]; then printf '%s\n' "$eps" | sed 's/^/  /'
-  else warn "None listed, or no permission to list them (compute.forwardingRules.list)"; fi
+  # Also says whether the firewalls let the VM send tcp:443 to them.
+  checks up-endpoints "$BG_DIR/eps.out" "$BG_DIR/eff.out" "$(bg_out order | tr -d '\r' || true)" || true
   step "Done. Next: $0 test-firewall (a new VM takes about a minute to start sshd)"
 }
 

@@ -274,6 +274,19 @@ Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC.
 | `3-Test-Iam.ps1` and `test-iam --commands up` | Both checked `compute.networks.getEffectiveFirewalls` on the network project for `up` (optional; in `roles/compute.securityAdmin`, which `up` already needs) and passed |
 | `7-Remove-JumpVm.ps1 -Yes -RemoveKey` | Deleted the VM; found no rule of its own to delete, and left the VPC's rules as they were |
 
+## `test-iam` when the rule isn't needed, and the egress check in `up`
+
+Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC, with the test VM name, tag and rule name of the section above. Nothing was created: `up` ran with `DRY_RUN=1`.
+
+| Step | Result |
+|---|---|
+| `3-Test-Iam.ps1 -Scripts 1,7` and `test-iam --commands up,down`, no rule of the tool's, the VPC's own rule letting IAP in | Both: "Not needed for up, down: compute.firewalls.create, compute.firewalls.delete, compute.networks.updatePolicy", naming the VPC's rule, and those three not checked |
+| The same with `FW_RULE` set to a rule that exists | Both: create and `updatePolicy` not needed for `up`; `down` still checked for delete and `updatePolicy` |
+| Only the commands for using the VM, and every script on Windows | No "Not needed" line for `check`; every script passed |
+| The Python `test-iam` with a stand-in answer leaving out the three rule permissions | With the VPC's rule in place: passed, no grant. With the IAP verdict forced to deny: three FAILs and the fix `roles/compute.securityAdmin` on the network project, as before |
+| `up` with `DRY_RUN=1` on both platforms | The endpoint table as before, then "tcp:443 from the VM to (endpoint IP): allowed by implied egress allow" |
+| The same with a stand-in effective-firewalls read | With an egress deny-all rule: a warning naming it. When the read failed: the table only. An endpoint on another network got no verdict; no endpoints gave the old warning |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`

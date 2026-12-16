@@ -13,6 +13,7 @@ list fails (for example inside a VPC Service Controls perimeter).
   psc_tunnel_checks.py find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto] [--use-file]
   psc_tunnel_checks.py test-firewall
   psc_tunnel_checks.py iap-allowed EFFECTIVE_JSON_FILE [ENFORCEMENT_ORDER]
+  psc_tunnel_checks.py up-endpoints ENDPOINTS_JSON_FILE [EFFECTIVE_JSON_FILE [ENFORCEMENT_ORDER]]
   psc_tunnel_checks.py test-iam [--commands up,check,...] [--member user:...] [--terraform]
   psc_tunnel_checks.py test-path-local
   psc_tunnel_checks.py free-port
@@ -823,27 +824,40 @@ def test_firewall(argv):
     step('Firewalls allow the tunnel. Next: ./psc-browser-tunnel.sh test-iam')
 
 
+def read_json_file(path):
+    try:
+        return as_json(open(path).read()) if path else None
+    except OSError:
+        return None
+
+
+def network_url():
+    return f"projects/{S['NETWORK_PROJECT']}/global/networks/{S['NETWORK']}"
+
+
+def vm_traffic(eff, order, traffic):
+    """The verdict for traffic to or from a VM with the tag, from a network's effective firewalls."""
+    return resolve_traffic(eff, traffic, [S.get('TAG', 'iap-jump')], network_url(),
+                           (order or '').strip() or 'AFTER_CLASSIC_FIREWALL')
+
+
+def iap_ssh(eff, order):
+    return vm_traffic(eff, order, {'dir': 'INGRESS', 'peer': IAP_RANGE, 'port': 22})
+
+
 def iap_allowed(argv):
     """For up, before it creates its rule: exit 0 when the network's firewalls already let IAP
     reach tcp:22 on VMs with the tag, so the rule isn't needed; 1 when up should create it.
     Reads the JSON of `gcloud compute networks get-effective-firewalls` from a file."""
-    try:
-        eff = as_json(open(argv[0]).read()) if argv else None
-    except OSError:
-        eff = None
+    eff = read_json_file(argv[0] if argv else None)
     if not eff:
         sys.exit(1)
-    order = (argv[1] if len(argv) > 1 else '').strip() or 'AFTER_CLASSIC_FIREWALL'
+    order = argv[1] if len(argv) > 1 else ''
     tag = S.get('TAG', 'iap-jump')
-    network_url = f"projects/{S['NETWORK_PROJECT']}/global/networks/{S['NETWORK']}"
-
-    def reach(port):
-        return resolve_traffic(eff, {'dir': 'INGRESS', 'peer': IAP_RANGE, 'port': port}, [tag], network_url, order)
-
-    ssh = reach(22)
+    ssh = iap_ssh(eff, order)
     if ssh['result'] == 'allow':
         ok(f"Not needed: IAP can already reach tcp:22 on VMs tagged {tag} ({ssh['rule']})")
-        rdp = reach(3389)
+        rdp = vm_traffic(eff, order, {'dir': 'INGRESS', 'peer': IAP_RANGE, 'port': 3389})
         if rdp['result'] != 'allow':
             warn(f"tcp:3389 (RDP, optional) isn't allowed: {rdp['result']} ({rdp['rule']})")
         sys.exit(0)
@@ -851,6 +865,34 @@ def iap_allowed(argv):
         warn(f"Without this rule, tcp:22 from IAP is {ssh['result']} ({ssh['rule']}); "
              f"test-firewall shows whether the new rule is enough")
     sys.exit(1)
+
+
+def up_endpoints(argv):
+    """For up: list the region's PSC endpoints to service attachments and, when the network's
+    effective firewalls could be read, whether the VM may send tcp:443 to those on its network."""
+    eps = read_json_file(argv[0] if argv else None)
+    eff = read_json_file(argv[1] if len(argv) > 1 else None)
+    order = argv[2] if len(argv) > 2 else ''
+    if not eps:
+        warn('None listed, or no permission to list them (compute.forwardingRules.list)')
+        return
+    rows = [('NAME', 'IP_ADDRESS', 'NETWORK', 'PSC_CONNECTION_STATUS')]
+    rows += [(e.get('name', ''), e.get('IPAddress', ''), base(e.get('network')), e.get('pscConnectionStatus', ''))
+             for e in eps if e]
+    widths = [max(len(r[i]) for r in rows) for i in range(3)]
+    for r in rows:
+        print('  ' + '  '.join(c.ljust(w) for c, w in zip(r, widths)) + '  ' + r[3])
+    if not eff:
+        return
+    for e in eps:
+        if not e or base(e.get('network')) != S['NETWORK'] or not e.get('IPAddress'):
+            continue
+        v = vm_traffic(eff, order, {'dir': 'EGRESS', 'peer': f"{e['IPAddress']}/32", 'port': 443})
+        what = f"tcp:443 from the VM to {e['IPAddress']}"
+        if v['result'] == 'allow':
+            ok(f"{what}: allowed by {v['rule']}")
+        else:
+            warn(f"{what}: {v['result']} ({v['rule']}); the VM can't reach the workspace through this endpoint")
 
 
 # --------------------------------------------------------------------------- step 3
@@ -969,6 +1011,15 @@ def test_iam(argv):
     calls = [('config', 'get-value', 'auth/impersonate_service_account'), ('auth', 'print-access-token')]
     if set(scripts) & {4, 5, 6}:
         calls.append(('projects', 'get-ancestors', S['PROJECT'], '--format=value(id,type)'))
+    # Whether up would create its firewall rule: see rule_waiver below.
+    fw_rule = S.get('FW_RULE') or 'allow-iap-ingress-22-3389'
+    check_rule = bool(set(scripts) & {1, 7} and S.get('NETWORK'))
+    if check_rule:
+        net_project = S['NETWORK_PROJECT']
+        calls += [('compute', 'firewall-rules', 'describe', fw_rule, '--project', net_project, '--format=value(name)'),
+                  ('compute', 'networks', 'get-effective-firewalls', S['NETWORK'], '--project', net_project, '--format=json'),
+                  ('compute', 'networks', 'describe', S['NETWORK'], '--project', net_project,
+                   '--format=value(networkFirewallPolicyEnforcementOrder)')]
     reads = gcloud_parallel(*calls)
     imp = (reads[0][0] or '').strip()
     if imp:
@@ -1010,10 +1061,34 @@ def test_iam(argv):
                    'url': f'https://compute.googleapis.com/compute/v1/projects/{NP}/regions/{R}/subnetworks/{SN}/testIamPermissions',
                    'key': f'subnet:{NP}/{R}/{SN}'},
     }
+    # up creates its firewall rule only when the rule doesn't exist and nothing else lets IAP
+    # reach tcp:22 on the tag. When it won't, it doesn't need the permissions for creating the
+    # rule, and when the rule doesn't exist either, down won't need the ones for deleting it.
+    # On a Shared VPC, the network team often owns these and has made such a rule already.
+    waive, waive_note = {}, ''
+    if check_rule:
+        rule_out, eff_out, order_out = (r[0] for r in reads[-3:])
+        if (rule_out or '').strip():
+            waive = {'compute.firewalls.create': {1}, 'compute.networks.updatePolicy': {1}}
+            waive_note = f'{fw_rule} already exists'
+        elif as_json(eff_out):
+            v = iap_ssh(as_json(eff_out), order_out)
+            if v['result'] == 'allow':
+                waive = {'compute.firewalls.create': {1}, 'compute.firewalls.delete': {7},
+                         'compute.networks.updatePolicy': {1, 7}}
+                waive_note = f"{v['rule']} already lets IAP reach tcp:22 on tag {S.get('TAG', 'iap-jump')}, so up creates no rule"
+    waived = {}  # permission: the commands it was dropped for
     # With AUTO_STOP=1 the tunnel stops the VM on every close and starts it on the next open.
     auto_stop = S.get('AUTO_STOP', '0') == '1'
     needs = []
     for n in NEEDS:
+        if n['p'] in waive:
+            dropped = [x for x in n['s'] if x in waive[n['p']] and x in scripts]
+            if dropped:
+                waived[n['p']] = dropped
+            n = dict(n, s=[x for x in n['s'] if x not in waive[n['p']]])
+            if not n['s']:
+                continue
         if n.get('auto_stop') == 'only' and not auto_stop:
             continue
         if n.get('auto_stop') and auto_stop:
@@ -1048,6 +1123,9 @@ def test_iam(argv):
         if not rows:
             continue
         step(sc['title'])
+        if scope == 'net' and waived:
+            cmds = ', '.join(COMMANDS[x] for x in sorted({x for v in waived.values() for x in v}))
+            gray(f"  Not needed for {cmds}: {', '.join(waived)} ({waive_note})")
         perms = [p for n in rows for p in n['p'].split('|')]
         granted = test_permissions(sc['url'], list(dict.fromkeys(perms)))
         if granted is None:
@@ -1334,7 +1412,7 @@ def main():
         sys.exit(2)
     cmd, argv = sys.argv[1], sys.argv[2:]
     handlers = {'find-settings': find_settings, 'test-firewall': test_firewall, 'iap-allowed': iap_allowed,
-                'test-iam': test_iam, 'test-path-local': test_path_local, 'free-port': free_port,
+                'up-endpoints': up_endpoints, 'test-iam': test_iam, 'test-path-local': test_path_local, 'free-port': free_port,
                 'oslogin-user': oslogin_user, 'write-settings': write_settings_cmd, 'ttl-seconds': ttl_seconds}
     if cmd not in handlers:
         print(__doc__)

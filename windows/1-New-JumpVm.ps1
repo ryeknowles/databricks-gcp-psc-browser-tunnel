@@ -18,7 +18,7 @@ $reads = @{
   Order = Start-GcloudRead compute networks describe $S['NETWORK'] --project $S['NETWORK_PROJECT'] '--format=value(networkFirewallPolicyEnforcementOrder)'
   Vm    = Start-GcloudRead compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] '--format=value(name)'
   Eps   = Start-GcloudRead compute forwarding-rules list --project $S['NETWORK_PROJECT'] --regions $S['REGION'] `
-    '--filter=target~serviceAttachments' '--format=table(name,IPAddress,network.basename(),pscConnectionStatus)'
+    '--filter=target~serviceAttachments' --format=json
 }
 $enabled = @(Receive-GcloudRead $reads.Apis | Where-Object { $_ })
 $ruleExists = [bool](Receive-GcloudRead $reads.Rule)
@@ -26,7 +26,8 @@ $eff = Receive-GcloudJson $reads.Eff
 $order = "$(Receive-GcloudRead $reads.Order)".Trim()
 if (-not $order) { $order = 'AFTER_CLASSIC_FIREWALL' }
 $vmExists = [bool](Receive-GcloudRead $reads.Vm)
-$eps = Receive-GcloudRead $reads.Eps
+$eps = @(Receive-GcloudJson $reads.Eps) | Where-Object { $_ }
+$networkUrl = "projects/$($S['NETWORK_PROJECT'])/global/networks/$($S['NETWORK'])"
 
 Write-Step "APIs in $($S['PROJECT'])"
 $apis = 'compute.googleapis.com', 'iap.googleapis.com', 'oslogin.googleapis.com'
@@ -46,7 +47,6 @@ if ($ruleExists) {
 } elseif (-not $eff) {
   Write-Caution "Couldn't read the rules already on $($S['NETWORK']) (needs compute.networks.getEffectiveFirewalls); creating this one"
 } else {
-  $networkUrl = "projects/$($S['NETWORK_PROJECT'])/global/networks/$($S['NETWORK'])"
   $ssh = Resolve-Traffic $eff @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 22 } @($S['TAG']) $networkUrl $order
   if ($ssh.Result -eq 'allow') {
     Write-Ok "Not needed: IAP can already reach tcp:22 on VMs tagged $($S['TAG']) ($($ssh.Rule))"
@@ -81,6 +81,21 @@ if ($vmExists) {
 }
 
 Write-Step "PSC endpoints to Databricks service attachments in $($S['NETWORK_PROJECT']), $($S['REGION'])"
-if ($eps) { $eps | ForEach-Object { "  $_" } } else { Write-Caution "None listed, or no permission to list them (compute.forwardingRules.list)" }
+if (-not $eps) { Write-Caution 'None listed, or no permission to list them (compute.forwardingRules.list)' }
+else {
+  $rows = @(, @('NAME', 'IP_ADDRESS', 'NETWORK', 'PSC_CONNECTION_STATUS'))
+  $rows += @($eps | ForEach-Object { , @("$($_.name)", "$($_.IPAddress)", ($_.network -replace '^.*/', ''), "$(Get-Prop $_ 'pscConnectionStatus')") })
+  $widths = 0..2 | ForEach-Object { $i = $_; ($rows | ForEach-Object { $_[$i].Length } | Measure-Object -Maximum).Maximum }
+  foreach ($r in $rows) { '  {0}  {1}  {2}  {3}' -f $r[0].PadRight($widths[0]), $r[1].PadRight($widths[1]), $r[2].PadRight($widths[2]), $r[3] }
+  # Whether the firewalls let the VM send tcp:443 to the endpoints on its network.
+  if ($eff) {
+    foreach ($ep in @($eps | Where-Object { ($_.network -replace '^.*/', '') -eq $S['NETWORK'] -and $_.IPAddress })) {
+      $v = Resolve-Traffic $eff @{ Direction = 'EGRESS'; Peer = "$($ep.IPAddress)/32"; Port = 443 } @($S['TAG']) $networkUrl $order
+      $what = "tcp:443 from the VM to $($ep.IPAddress)"
+      if ($v.Result -eq 'allow') { Write-Ok "$what`: allowed by $($v.Rule)" }
+      else { Write-Caution "$what`: $($v.Result) ($($v.Rule)); the VM can't reach the workspace through this endpoint" }
+    }
+  }
+}
 
 Write-Step 'Done. Next: .\windows\2-Test-Firewall.ps1 (a new VM takes about a minute to start sshd)'

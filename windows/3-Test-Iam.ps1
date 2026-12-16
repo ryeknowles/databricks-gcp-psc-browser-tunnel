@@ -21,6 +21,7 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
+. (Join-Path $PSScriptRoot 'PscTunnel.Firewall.ps1')
 Assert-Settings PROJECT, NETWORK_PROJECT, REGION, SUBNET
 $account = Show-Account
 # These gcloud reads don't depend on each other, so they run side by side; the organization
@@ -30,6 +31,13 @@ $readToken = Start-GcloudRead auth print-access-token
 $readAncestors = $null
 if (@($Scripts -split ',' | Where-Object { $_.Trim() -in '4', '5', '6' }).Count) {
   $readAncestors = Start-GcloudRead projects get-ancestors $S['PROJECT'] '--format=value(id,type)'
+}
+# Whether 1-New-JumpVm would create its firewall rule: see the waiver below.
+$checkRule = $S['NETWORK'] -and @($Scripts -split ',' | Where-Object { $_.Trim() -in '1', '7' }).Count
+if ($checkRule) {
+  $readRule = Start-GcloudRead compute firewall-rules describe $S['FW_RULE'] --project $S['NETWORK_PROJECT'] '--format=value(name)'
+  $readEff = Start-GcloudRead compute networks get-effective-firewalls $S['NETWORK'] --project $S['NETWORK_PROJECT'] --format=json
+  $readOrder = Start-GcloudRead compute networks describe $S['NETWORK'] --project $S['NETWORK_PROJECT'] '--format=value(networkFirewallPolicyEnforcementOrder)'
 }
 $impersonated = Receive-GcloudRead $readImpersonated
 $token = Receive-GcloudRead $readToken
@@ -88,6 +96,40 @@ $needs = @(
   @{ P = 'dns.resourceRecordSets.list'; On = 'net'; S = 0; Optional = 'or fill in the settings by hand' }
   @{ P = 'compute.subnetworks.use'; On = 'subnet'; S = 1 }
 )
+# 1-New-JumpVm creates its firewall rule only when the rule doesn't exist and nothing else
+# lets IAP reach tcp:22 on the tag. When it won't, it doesn't need the permissions for
+# creating the rule, and when the rule doesn't exist either, 7-Remove-JumpVm won't need the
+# ones for deleting it. On a Shared VPC, the network team often owns these and has made such
+# a rule already.
+$waive = @{}; $waiveNote = ''
+if ($checkRule) {
+  $ruleExists = [bool](Receive-GcloudRead $readRule)
+  $eff = Receive-GcloudJson $readEff
+  $order = "$(Receive-GcloudRead $readOrder)".Trim()
+  if ($ruleExists) {
+    $waive = @{ 'compute.firewalls.create' = @(1); 'compute.networks.updatePolicy' = @(1) }
+    $waiveNote = "$($S['FW_RULE']) already exists"
+  } elseif ($eff) {
+    if (-not $order) { $order = 'AFTER_CLASSIC_FIREWALL' }
+    $networkUrl = "projects/$($S['NETWORK_PROJECT'])/global/networks/$($S['NETWORK'])"
+    $ssh = Resolve-Traffic $eff @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 22 } @($S['TAG']) $networkUrl $order
+    if ($ssh.Result -eq 'allow') {
+      $waive = @{ 'compute.firewalls.create' = @(1); 'compute.firewalls.delete' = @(7); 'compute.networks.updatePolicy' = @(1, 7) }
+      $waiveNote = "$($ssh.Rule) already lets IAP reach tcp:22 on tag $($S['TAG']), so 1-New-JumpVm creates no rule"
+    }
+  }
+}
+$waived = [ordered]@{}   # permission: the scripts it was dropped for
+$needs = @(foreach ($n in $needs) {
+  if ($waive.ContainsKey($n.P)) {
+    $dropped = @($n.S | Where-Object { $waive[$n.P] -contains $_ -and $wanted -contains $_ })
+    if ($dropped) { $waived[$n.P] = $dropped }
+    $n = $n.Clone(); $n.S = @($n.S | Where-Object { $waive[$n.P] -notcontains $_ })
+    if (-not $n.S) { continue }
+  }
+  $n
+})
+
 # With AUTO_STOP=1 the tunnel stops the VM on every close and starts it on the next open.
 $autoStop = $S['AUTO_STOP'] -eq '1'
 $needs = @(foreach ($n in $needs) {
@@ -190,6 +232,10 @@ foreach ($scope in $scopes.Keys) {
   $rows = @($selected | Where-Object { $_.On -eq $scope })
   if (-not $rows) { continue }
   Write-Step $scopes[$scope].Title
+  if ($scope -eq 'net' -and $waived.Count) {
+    $for = (@($waived.Values | ForEach-Object { $_ }) | Sort-Object -Unique | ForEach-Object { $scriptNames[$_] }) -join ', '
+    Write-Host "  Not needed for $for`: $(@($waived.Keys) -join ', ') ($waiveNote)" -ForegroundColor DarkGray
+  }
   $granted = Test-Permissions $scopes[$scope].Url @($rows | ForEach-Object { $_.P -split '\|' })
   if ($null -eq $granted) { $failed++; continue }
   foreach ($row in $rows) {
