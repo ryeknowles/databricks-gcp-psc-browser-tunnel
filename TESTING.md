@@ -261,6 +261,25 @@ Notes:
 - **Creating and removing:** `down --yes`, `up` (creating the rule and VM), `check` on the new VM (one 4003 retry, then 303), `test-firewall` and `down --yes --remove-key` passed. They left no VM, rule, OS Login key or temporary files.
 - **`down` with a stand-in gcloud and `DRY_RUN=1`:** two projects, where the tag list in one fails, another VM carries the tag, or neither. It kept the rule, named the other VMs, and deleted the rule, respectively. The background-read helpers also passed a unit test under `set -euo pipefail`.
 
+## macOS: the speed changes and the settings file, live
+
+Tested on 2026-12-16 from macOS (bash 3.2) at commit 03e1937, with the `wait_iap` fix below, against the same workspace and transit VPC, with a new VM (`AUTO_STOP=1`), network tag and firewall rule, all removed afterwards with `./psc.sh remove --yes --remove-key`. For the timings, the version before the speed changes (bbefa11) and the current one took turns against the same VM.
+
+| Step | Result |
+|---|---|
+| `./psc.sh setup`, from a file holding only the gcloud account and the VM's name, tag, rule name and labels | Searched all 7 projects, found the one inbound endpoint, and read its subnet and the workspace in about 5 seconds. Enter took the file's account (also gcloud's active one) and the endpoint's project. It wrote the settings and checked every role in about 3 seconds, created the rule and the VM in about 23, and ran the checks in about 32, most of it waiting for the new VM's host keys. Then it wrote `AUTO_STOP=1` and created the Desktop `.command` and the app: 67.5 seconds end to end. The API step found all three APIs on and enabled none, so the `\r` problem seen in Git Bash doesn't occur on macOS. |
+| `./psc.sh setup` again, the file now complete | Showed the settings, used them at Enter (`Use these settings?`), checked only the roles for using the VM, and passed the checks: 9.1 seconds. |
+| `./psc.sh check`, three rounds each | 10.8 to 12.4 seconds before, 6.2 to 7.1 after; every run passed. |
+| Opening the tunnel with the VM running, three rounds each (`--keep-vm`) | 2.4 to 2.8 seconds to an open proxy with both versions; the workspace answered 303. |
+| Quitting the tunnel's Chrome (SIGTERM to its main process) to the tunnel closing | 4.9 to 5.3 seconds before, 2.2 to 2.3 after. |
+| `status`, `path`, a dropped connection, and `stop` | `status` showed the VM running, and the tunnel and its Chrome open. `path` passed: no private path of this computer's own, the tunnel's Chrome connected only to the proxy and public addresses, both SSH sessions from IAP's range, and one connection from the VM to the endpoint. After its `ssh` was ended, the tunnel said `Reconnected` 2.9 seconds later, and the workspace answered 303. `stop` closed it: the tunnel's Chrome quit 1.4 seconds later (`SessionEnded`), no IAP tunnel, `ssh` or tunnel process was left, and the VM was `STOPPING`. |
+| Reopening at once, then Ctrl-C | The tunnel waited while the VM was `STOPPING`, started it, and opened the proxy 77 seconds after launch, after one retry. Ctrl-C through a pseudo-terminal closed it with exit 130 in 2.2 seconds; the tunnel's Chrome quit, and the VM was `STOPPING`. |
+| Opening from a stopped VM (`TERMINATED`) | 52.1 seconds to an open proxy, after two retries while IAP couldn't reach the VM's port 22 yet (4003); the workspace answered 303. |
+| `remove --yes --remove-key`, then the README's checks | Deleted the VM, the rule, the host keys and the OS Login key. The README's three check commands, with this run's names, printed nothing but the filter warning it describes, so the OS Login profile no longer had the key. |
+| The README's macOS cleanup commands | Copied from the README and run with `HOME` and `TMPDIR` set to a stand-in folder that held every file they should delete and some they shouldn't. They deleted the settings and the `.bak`, the key, `~/.psc-browser-tunnel`, the logs, and both shortcuts, and left the other files. |
+| `wait_iap` | With the current version, gcloud wrote `Listening on port [n].` to the log of each tunnel that opened; bbefa11 doesn't set `PYTHONUNBUFFERED`, and its logs don't have the line. A log left from an earlier tunnel on the same port can hold that line, and the shell's redirect empties the file only inside the background job that starts gcloud, so `wait_iap` could read the old line first. `start_iap_nowait` now empties the log before it starts gcloud. This was found by reading the code; it wasn't seen to fail. The log folder held about 50 logs from earlier runs. |
+| Offline | The 14 simulated `test-iam` cases and the 5 missing-tool cases passed once the test scripts replaced `_gcloud_read` and set the account, which is now read from gcloud's files. |
+
 ## `up` and IAP rules already on the network
 
 Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC. `up` now reads the network's effective firewalls before it creates its rule, and creates none when tcp:22 from IAP's range already reaches VMs with its tag. The transit VPC has a rule of its own that allows tcp:22 from IAP's range to all instances. The test used its own VM name, network tag and rule name, so nothing of the lab's was touched; the VM was removed afterwards.
@@ -296,13 +315,12 @@ Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC,
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
 - Ctrl-C in the Windows tunnel's window, and a real mouse double-click of `psc.cmd` and the shortcut (they were opened through the Windows shell, as a double-click opens them, from a script)
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
-- `./psc.sh setup` with a settings file typed by hand, on macOS or Linux (its settings step ran on Windows only)
-- `psc.sh setup` creating a VM with the real `test-iam` (a stand-in was used; setup with an existing VM used the real one), double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
+- `./psc.sh setup` with a hand-typed file that holds only the five required settings, and offering the file after a search fails, on macOS or Linux (a complete file written by an earlier `setup` was used at `Use these settings?` on macOS)
+- Double-clicking the Desktop `.command` itself (the app opened it), `--pause-on-error`, and the Linux `.desktop` shortcut
 - On macOS: Cmd-Q and closing the window (the tests sent SIGTERM), and closing the Terminal window during a tunnel
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 - A second account that uses the VM with only the roles in the README's [Teammates who use the same VM](README.md#teammates-who-use-the-same-vm), and two people sharing a VM with `AUTO_STOP=1`
 - Windows 10 (the Windows tests ran on Windows 11)
-- The speed changes in `psc-browser-tunnel.sh` and `psc_tunnel_checks.py` on macOS or Linux: bash 3.2, `lsof`, `ss`, a real Chrome and the tunnel's opening time (they ran in Git Bash on Windows)
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder

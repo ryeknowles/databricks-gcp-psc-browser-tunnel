@@ -107,7 +107,7 @@ Double-click the shortcut, or run `./psc.sh` (`.\psc.cmd` on Windows). The short
 - Linux: an entry in the applications menu and on the Desktop.
 - Windows: a shortcut on the Desktop and in the Start menu, which opens PowerShell.
 
-The proxy opens in about 2 to 4 seconds when the VM is running, about 40 to 50 seconds when the tunnel has to start the VM, and about 1.5 to 2 minutes right after an `AUTO_STOP` close, while the VM is still stopping. Chrome then opens on the workspace. The times and behavior in this section come from the macOS and Windows tests; Linux hasn't been tested yet, and [TESTING.md](TESTING.md) lists what else hasn't.
+The proxy opens in about 2 to 4 seconds when the VM is running, about 40 to 55 seconds when the tunnel has to start the VM, and about 75 seconds to 2 minutes right after an `AUTO_STOP` close, while the VM is still stopping. Chrome then opens on the workspace. The times and behavior in this section come from the macOS and Windows tests; Linux hasn't been tested yet, and [TESTING.md](TESTING.md) lists what else hasn't.
 
 - **Closing.** On Windows, closing the tunnel's Chrome windows closes the tunnel. On Linux, Chrome normally exits when its last window closes, and that closes the tunnel. On macOS, Chrome keeps running without windows, so quit it with Cmd-Q. Ctrl-C in the tunnel's terminal or PowerShell window, or `stop` from another one, also closes the tunnel, and then quits the tunnel's Chrome, whose proxy is gone (tested with `stop` on macOS and Windows, and Ctrl-C on macOS). You can minimize the tunnel's window.
 - **Dropped connections.** The tunnel reconnects by itself (tested by ending its `ssh`, not yet with a real sleep or network change).

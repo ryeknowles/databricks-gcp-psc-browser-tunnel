@@ -299,6 +299,9 @@ start_iap_nowait() {
   IAP_PORT=$(py "$CHECKS" free-port)
   mkdir -p "$LOG_DIR"
   IAP_LOG="$LOG_DIR/iap-$IAP_PORT.log"
+  # Emptied here, not only by gcloud's redirect: a log left from an earlier tunnel on the same
+  # port holds a "Listening on port" line that wait_iap could read before gcloud starts.
+  : > "$IAP_LOG"
   gray "+ gcloud compute start-iap-tunnel $VM_NAME $IAP_RPORT --local-host-port=127.0.0.1:$IAP_PORT --zone $ZONE --project $PROJECT"
   # PYTHONUNBUFFERED: gcloud's "Listening on port" line reaches the log when it's printed.
   PYTHONUNBUFFERED=1 gcloud compute start-iap-tunnel "$VM_NAME" "$IAP_RPORT" --local-host-port="127.0.0.1:$IAP_PORT" \
