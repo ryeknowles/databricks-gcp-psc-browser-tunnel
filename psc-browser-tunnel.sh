@@ -577,6 +577,10 @@ cmd_up() {
   # What already exists, read side by side.
   bg_read apis services list --enabled --project "$PROJECT" --format='value(config.name)'
   bg_read rule compute firewall-rules describe "$FW_RULE" --project "$NETWORK_PROJECT" --format='value(name)'
+  # Rules and policies already on the network, in case one lets IAP in without this tool's rule.
+  bg_read eff compute networks get-effective-firewalls "$NETWORK" --project "$NETWORK_PROJECT" --format=json
+  bg_read order compute networks describe "$NETWORK" --project "$NETWORK_PROJECT" \
+    --format='value(networkFirewallPolicyEnforcementOrder)'
   bg_read vm compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(name)'
   bg_read eps compute forwarding-rules list --project "$NETWORK_PROJECT" --regions "$REGION" \
     --filter="target~serviceAttachments" --format="table(name,IPAddress,network.basename(),pscConnectionStatus)"
@@ -600,9 +604,15 @@ cmd_up() {
   fi
 
   step "Firewall rule $NETWORK_PROJECT/$FW_RULE on $NETWORK: tcp:22,tcp:3389 from $IAP_RANGE to tag $TAG"
+  local make_rule=1
   if [ -n "$(bg_out rule)" ]; then
-    ok "Already exists; left as it is"
-  else
+    ok "Already exists; left as it is"; make_rule=0
+  elif [ ! -s "$BG_DIR/eff.out" ] || ! bg_out eff >/dev/null; then
+    warn "Couldn't read the rules already on $NETWORK (needs compute.networks.getEffectiveFirewalls); creating this one"
+  elif checks iap-allowed "$BG_DIR/eff.out" "$(bg_out order | tr -d '\r' || true)"; then
+    make_rule=0
+  fi
+  if [ "$make_rule" = 1 ]; then
     change gcloud compute firewall-rules create "$FW_RULE" --project "$NETWORK_PROJECT" \
       --network "$NETWORK" --direction INGRESS --action ALLOW --rules tcp:22,tcp:3389 \
       --source-ranges "$IAP_RANGE" --target-tags "$TAG" --description "IAP TCP forwarding to the PSC jump VM"

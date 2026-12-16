@@ -261,6 +261,19 @@ Notes:
 - **Creating and removing:** `down --yes`, `up` (creating the rule and VM), `check` on the new VM (one 4003 retry, then 303), `test-firewall` and `down --yes --remove-key` passed. They left no VM, rule, OS Login key or temporary files.
 - **`down` with a stand-in gcloud and `DRY_RUN=1`:** two projects, where the tag list in one fails, another VM carries the tag, or neither. It kept the rule, named the other VMs, and deleted the rule, respectively. The background-read helpers also passed a unit test under `set -euo pipefail`.
 
+## `up` and IAP rules already on the network
+
+Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC. `up` now reads the network's effective firewalls before it creates its rule, and creates none when tcp:22 from IAP's range already reaches VMs with its tag. The transit VPC has a rule of its own that allows tcp:22 from IAP's range to all instances. The test used its own VM name, network tag and rule name, so nothing of the lab's was touched; the VM was removed afterwards.
+
+| Step | Result |
+|---|---|
+| `1-New-JumpVm.ps1`, then `up` in Git Bash, both with `DRY_RUN=1` | Both: "Not needed: IAP can already reach tcp:22 on VMs tagged psc-test-tag (VPC rule ...)", a warning that tcp:3389 isn't allowed, and no firewall rule command |
+| `1-New-JumpVm.ps1` | Created the VM and no firewall rule. `2-Test-Firewall.ps1` passed, with tcp:22 allowed by the VPC's own rule, and `4-Test-Workspace.ps1` resolved the workspace names to the endpoint and got HTTPS 303 through it |
+| Both versions with a stand-in for the effective-firewalls read | When the read failed: a warning, then the rule created as before. When the only IAP rule targeted another tag: the rule created. When a hierarchical policy denied tcp:22 from IAP: the rule created, with a warning naming the policy |
+| The same verdicts from the PowerShell and Python code on nine made-up rule sets | Skip for a rule to all instances, one from `0.0.0.0/0` on all TCP ports, and one for the tag; create for a rule to another tag, a disabled rule, a rule covering only part of IAP's range, a hierarchical deny, a higher-priority VPC deny, and no data |
+| `3-Test-Iam.ps1` and `test-iam --commands up` | Both checked `compute.networks.getEffectiveFirewalls` on the network project for `up` (optional; in `roles/compute.securityAdmin`, which `up` already needs) and passed |
+| `7-Remove-JumpVm.ps1 -Yes -RemoveKey` | Deleted the VM; found no rule of its own to delete, and left the VPC's rules as they were |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`

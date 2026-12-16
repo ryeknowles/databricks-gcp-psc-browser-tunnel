@@ -12,6 +12,7 @@ list fails (for example inside a VPC Service Controls perimeter).
 
   psc_tunnel_checks.py find-settings [NETWORK_PROJECT] [--project VM_PROJECT] [--save] [--auto] [--use-file]
   psc_tunnel_checks.py test-firewall
+  psc_tunnel_checks.py iap-allowed EFFECTIVE_JSON_FILE [ENFORCEMENT_ORDER]
   psc_tunnel_checks.py test-iam [--commands up,check,...] [--member user:...] [--terraform]
   psc_tunnel_checks.py test-path-local
   psc_tunnel_checks.py free-port
@@ -822,6 +823,36 @@ def test_firewall(argv):
     step('Firewalls allow the tunnel. Next: ./psc-browser-tunnel.sh test-iam')
 
 
+def iap_allowed(argv):
+    """For up, before it creates its rule: exit 0 when the network's firewalls already let IAP
+    reach tcp:22 on VMs with the tag, so the rule isn't needed; 1 when up should create it.
+    Reads the JSON of `gcloud compute networks get-effective-firewalls` from a file."""
+    try:
+        eff = as_json(open(argv[0]).read()) if argv else None
+    except OSError:
+        eff = None
+    if not eff:
+        sys.exit(1)
+    order = (argv[1] if len(argv) > 1 else '').strip() or 'AFTER_CLASSIC_FIREWALL'
+    tag = S.get('TAG', 'iap-jump')
+    network_url = f"projects/{S['NETWORK_PROJECT']}/global/networks/{S['NETWORK']}"
+
+    def reach(port):
+        return resolve_traffic(eff, {'dir': 'INGRESS', 'peer': IAP_RANGE, 'port': port}, [tag], network_url, order)
+
+    ssh = reach(22)
+    if ssh['result'] == 'allow':
+        ok(f"Not needed: IAP can already reach tcp:22 on VMs tagged {tag} ({ssh['rule']})")
+        rdp = reach(3389)
+        if rdp['result'] != 'allow':
+            warn(f"tcp:3389 (RDP, optional) isn't allowed: {rdp['result']} ({rdp['rule']})")
+        sys.exit(0)
+    if not ssh['rule'].startswith('implied'):
+        warn(f"Without this rule, tcp:22 from IAP is {ssh['result']} ({ssh['rule']}); "
+             f"test-firewall shows whether the new rule is enough")
+    sys.exit(1)
+
+
 # --------------------------------------------------------------------------- step 3
 
 COMMANDS = {0: 'find-settings', 1: 'up', 2: 'test-firewall', 4: 'check', 5: 'tunnel', 6: 'test-path', 7: 'down'}
@@ -850,6 +881,7 @@ NEEDS = [
     {'p': 'compute.instances.stop', 'on': 'vm', 's': [5], 'auto_stop': 'only'},
     {'p': 'compute.firewalls.get', 'on': 'net', 's': [1, 7]},
     {'p': 'compute.firewalls.create', 'on': 'net', 's': [1]},
+    {'p': 'compute.networks.getEffectiveFirewalls', 'on': 'net', 's': [1], 'optional': 'to look for a rule that already lets IAP in'},
     {'p': 'compute.firewalls.delete', 'on': 'net', 's': [7]},
     {'p': 'compute.networks.updatePolicy', 'on': 'net', 's': [1, 7]},
     {'p': 'compute.networks.get', 'on': 'net', 's': [2]},
@@ -865,14 +897,14 @@ NEEDS = [
 # anyway, it often covers the read permissions too.
 ROLES = {
     'roles/compute.instanceAdmin': 'compute.instances.create compute.disks.create compute.instances.setMetadata compute.instances.setTags compute.instances.setLabels compute.instances.delete compute.instances.start compute.instances.stop compute.instances.list compute.instances.get serviceusage.services.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.instances.osLogin compute.instances.osAdminLogin compute.networks.get compute.subnetworks.list compute.subnetworks.use',
-    'roles/compute.networkUser': 'compute.subnetworks.use compute.subnetworks.list compute.networks.get compute.firewalls.get serviceusage.services.list',
-    'roles/compute.securityAdmin': 'compute.firewalls.get compute.firewalls.create compute.firewalls.delete compute.networks.updatePolicy compute.networks.get compute.subnetworks.list compute.instances.list compute.instances.getEffectiveFirewalls serviceusage.services.list',
+    'roles/compute.networkUser': 'compute.subnetworks.use compute.subnetworks.list compute.networks.get compute.firewalls.get serviceusage.services.list compute.networks.getEffectiveFirewalls',
+    'roles/compute.securityAdmin': 'compute.firewalls.get compute.firewalls.create compute.firewalls.delete compute.networks.updatePolicy compute.networks.get compute.subnetworks.list compute.instances.list compute.instances.getEffectiveFirewalls serviceusage.services.list compute.networks.getEffectiveFirewalls',
     'roles/compute.osLogin': 'compute.instances.osLogin compute.instances.get compute.instances.list serviceusage.services.list',
     'roles/serviceusage.serviceUsageAdmin': 'serviceusage.services.enable serviceusage.services.list',
     'roles/iap.tunnelResourceAccessor': 'iap.tunnelInstances.accessViaIAP',
     'roles/compute.osLoginExternalUser': 'compute.oslogin.updateExternalUser',
-    'roles/compute.viewer': 'compute.instances.get compute.instances.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list',
-    'roles/compute.networkViewer': 'compute.instances.get compute.instances.list compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list',
+    'roles/compute.viewer': 'compute.instances.get compute.instances.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list compute.networks.getEffectiveFirewalls',
+    'roles/compute.networkViewer': 'compute.instances.get compute.instances.list compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list compute.networks.getEffectiveFirewalls',
     'roles/dns.reader': 'dns.managedZones.list dns.resourceRecordSets.list compute.networks.get',
     'roles/serviceusage.serviceUsageViewer': 'serviceusage.services.list',
 }
@@ -892,6 +924,7 @@ ROLE_FOR = {
     'compute.oslogin.updateExternalUser': 'roles/compute.osLoginExternalUser',
     'compute.instances.get': 'roles/compute.viewer', 'compute.instances.list': 'roles/compute.viewer',
     'compute.instances.getEffectiveFirewalls': 'roles/compute.viewer', 'compute.instances.getGuestAttributes': 'roles/compute.viewer',
+    'compute.networks.getEffectiveFirewalls': 'roles/compute.networkViewer',
     'compute.firewalls.get': 'roles/compute.networkViewer', 'compute.networks.get': 'roles/compute.networkViewer',
     'compute.forwardingRules.list': 'roles/compute.networkViewer', 'compute.subnetworks.list': 'roles/compute.networkViewer',
     'dns.managedZones.list': 'roles/dns.reader', 'dns.resourceRecordSets.list': 'roles/dns.reader',
@@ -1300,9 +1333,9 @@ def main():
         print(__doc__)
         sys.exit(2)
     cmd, argv = sys.argv[1], sys.argv[2:]
-    handlers = {'find-settings': find_settings, 'test-firewall': test_firewall, 'test-iam': test_iam,
-                'test-path-local': test_path_local, 'free-port': free_port, 'oslogin-user': oslogin_user,
-                'write-settings': write_settings_cmd, 'ttl-seconds': ttl_seconds}
+    handlers = {'find-settings': find_settings, 'test-firewall': test_firewall, 'iap-allowed': iap_allowed,
+                'test-iam': test_iam, 'test-path-local': test_path_local, 'free-port': free_port,
+                'oslogin-user': oslogin_user, 'write-settings': write_settings_cmd, 'ttl-seconds': ttl_seconds}
     if cmd not in handlers:
         print(__doc__)
         sys.exit(2)

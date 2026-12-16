@@ -78,6 +78,7 @@ $needs = @(
   @{ P = 'compute.instances.stop'; On = 'vm'; S = 5; AutoStop = 'only' }
   @{ P = 'compute.firewalls.get'; On = 'net'; S = 1, 7 }
   @{ P = 'compute.firewalls.create'; On = 'net'; S = 1 }
+  @{ P = 'compute.networks.getEffectiveFirewalls'; On = 'net'; S = 1; Optional = 'to look for a rule that already lets IAP in' }
   @{ P = 'compute.firewalls.delete'; On = 'net'; S = 7 }
   @{ P = 'compute.networks.updatePolicy'; On = 'net'; S = 1, 7 }
   @{ P = 'compute.networks.get'; On = 'net'; S = 2 }
@@ -100,14 +101,14 @@ $needs = @(foreach ($n in $needs) {
 # needed anyway, it often covers the read permissions too.
 $roles = [ordered]@{
   'roles/compute.instanceAdmin'            = 'compute.instances.create compute.disks.create compute.instances.setMetadata compute.instances.setTags compute.instances.setLabels compute.instances.delete compute.instances.start compute.instances.stop compute.instances.list compute.instances.get serviceusage.services.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.instances.osLogin compute.instances.osAdminLogin compute.networks.get compute.subnetworks.list compute.subnetworks.use'
-  'roles/compute.networkUser'              = 'compute.subnetworks.use compute.subnetworks.list compute.networks.get compute.firewalls.get serviceusage.services.list'
-  'roles/compute.securityAdmin'            = 'compute.firewalls.get compute.firewalls.create compute.firewalls.delete compute.networks.updatePolicy compute.networks.get compute.subnetworks.list compute.instances.list compute.instances.getEffectiveFirewalls serviceusage.services.list'
+  'roles/compute.networkUser'              = 'compute.subnetworks.use compute.subnetworks.list compute.networks.get compute.firewalls.get serviceusage.services.list compute.networks.getEffectiveFirewalls'
+  'roles/compute.securityAdmin'            = 'compute.firewalls.get compute.firewalls.create compute.firewalls.delete compute.networks.updatePolicy compute.networks.get compute.subnetworks.list compute.instances.list compute.instances.getEffectiveFirewalls serviceusage.services.list compute.networks.getEffectiveFirewalls'
   'roles/compute.osLogin'                  = 'compute.instances.osLogin compute.instances.get compute.instances.list serviceusage.services.list'
   'roles/serviceusage.serviceUsageAdmin'   = 'serviceusage.services.enable serviceusage.services.list'
   'roles/iap.tunnelResourceAccessor'       = 'iap.tunnelInstances.accessViaIAP'
   'roles/compute.osLoginExternalUser'      = 'compute.oslogin.updateExternalUser'
-  'roles/compute.viewer'                   = 'compute.instances.get compute.instances.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list'
-  'roles/compute.networkViewer'            = 'compute.instances.get compute.instances.list compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list'
+  'roles/compute.viewer'                   = 'compute.instances.get compute.instances.list compute.instances.getEffectiveFirewalls compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list compute.networks.getEffectiveFirewalls'
+  'roles/compute.networkViewer'            = 'compute.instances.get compute.instances.list compute.instances.getGuestAttributes compute.firewalls.get compute.networks.get compute.forwardingRules.list compute.subnetworks.list serviceusage.services.list compute.networks.getEffectiveFirewalls'
   'roles/dns.reader'                       = 'dns.managedZones.list dns.resourceRecordSets.list compute.networks.get'
   'roles/serviceusage.serviceUsageViewer'  = 'serviceusage.services.list'
 }
@@ -127,6 +128,7 @@ $roleFor = @{
   'compute.oslogin.updateExternalUser' = 'roles/compute.osLoginExternalUser'
   'compute.instances.get' = 'roles/compute.viewer'; 'compute.instances.list' = 'roles/compute.viewer'
   'compute.instances.getEffectiveFirewalls' = 'roles/compute.viewer'; 'compute.instances.getGuestAttributes' = 'roles/compute.viewer'
+  'compute.networks.getEffectiveFirewalls' = 'roles/compute.networkViewer'
   'compute.firewalls.get' = 'roles/compute.networkViewer'; 'compute.networks.get' = 'roles/compute.networkViewer'
   'compute.forwardingRules.list' = 'roles/compute.networkViewer'; 'compute.subnetworks.list' = 'roles/compute.networkViewer'
   'dns.managedZones.list' = 'roles/dns.reader'; 'dns.resourceRecordSets.list' = 'roles/dns.reader'

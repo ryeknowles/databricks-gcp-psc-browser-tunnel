@@ -4,20 +4,27 @@
 #   .\windows\1-New-JumpVm.ps1
 
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
+. (Join-Path $PSScriptRoot 'PscTunnel.Firewall.ps1')
 Assert-Settings PROJECT, NETWORK_PROJECT, REGION, ZONE, NETWORK, SUBNET
 Show-Account | Out-Null
 if ($S['DRY_RUN'] -eq '1') { Write-Step 'DRY_RUN=1: changes are printed, not made' }
 
 # What already exists, read side by side.
 $reads = @{
-  Apis = Start-GcloudRead services list --enabled --project $S['PROJECT'] '--format=value(config.name)'
-  Rule = Start-GcloudRead compute firewall-rules describe $S['FW_RULE'] --project $S['NETWORK_PROJECT'] '--format=value(name)'
-  Vm   = Start-GcloudRead compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] '--format=value(name)'
-  Eps  = Start-GcloudRead compute forwarding-rules list --project $S['NETWORK_PROJECT'] --regions $S['REGION'] `
+  Apis  = Start-GcloudRead services list --enabled --project $S['PROJECT'] '--format=value(config.name)'
+  Rule  = Start-GcloudRead compute firewall-rules describe $S['FW_RULE'] --project $S['NETWORK_PROJECT'] '--format=value(name)'
+  # Rules and policies already on the network, in case one lets IAP in without this script's rule.
+  Eff   = Start-GcloudRead compute networks get-effective-firewalls $S['NETWORK'] --project $S['NETWORK_PROJECT'] --format=json
+  Order = Start-GcloudRead compute networks describe $S['NETWORK'] --project $S['NETWORK_PROJECT'] '--format=value(networkFirewallPolicyEnforcementOrder)'
+  Vm    = Start-GcloudRead compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] '--format=value(name)'
+  Eps   = Start-GcloudRead compute forwarding-rules list --project $S['NETWORK_PROJECT'] --regions $S['REGION'] `
     '--filter=target~serviceAttachments' '--format=table(name,IPAddress,network.basename(),pscConnectionStatus)'
 }
 $enabled = @(Receive-GcloudRead $reads.Apis | Where-Object { $_ })
 $ruleExists = [bool](Receive-GcloudRead $reads.Rule)
+$eff = Receive-GcloudJson $reads.Eff
+$order = "$(Receive-GcloudRead $reads.Order)".Trim()
+if (-not $order) { $order = 'AFTER_CLASSIC_FIREWALL' }
 $vmExists = [bool](Receive-GcloudRead $reads.Vm)
 $eps = Receive-GcloudRead $reads.Eps
 
@@ -33,9 +40,24 @@ else { Invoke-GcloudChange services enable @missing --project $S['PROJECT'] }
 
 $fw = "$($S['NETWORK_PROJECT'])/$($S['FW_RULE'])"
 Write-Step "Firewall rule $fw on $($S['NETWORK']): tcp:22,tcp:3389 from $IapRange to tag $($S['TAG'])"
+$makeRule = $true
 if ($ruleExists) {
-  Write-Ok 'Already exists; left as it is'
+  Write-Ok 'Already exists; left as it is'; $makeRule = $false
+} elseif (-not $eff) {
+  Write-Caution "Couldn't read the rules already on $($S['NETWORK']) (needs compute.networks.getEffectiveFirewalls); creating this one"
 } else {
+  $networkUrl = "projects/$($S['NETWORK_PROJECT'])/global/networks/$($S['NETWORK'])"
+  $ssh = Resolve-Traffic $eff @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 22 } @($S['TAG']) $networkUrl $order
+  if ($ssh.Result -eq 'allow') {
+    Write-Ok "Not needed: IAP can already reach tcp:22 on VMs tagged $($S['TAG']) ($($ssh.Rule))"
+    $makeRule = $false
+    $rdp = Resolve-Traffic $eff @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 3389 } @($S['TAG']) $networkUrl $order
+    if ($rdp.Result -ne 'allow') { Write-Caution "tcp:3389 (RDP, optional) isn't allowed: $($rdp.Result) ($($rdp.Rule))" }
+  } elseif ($ssh.Rule -notlike 'implied*') {
+    Write-Caution "Without this rule, tcp:22 from IAP is $($ssh.Result) ($($ssh.Rule)); 2-Test-Firewall.ps1 shows whether the new rule is enough"
+  }
+}
+if ($makeRule) {
   Invoke-GcloudChange compute firewall-rules create $S['FW_RULE'] --project $S['NETWORK_PROJECT'] `
     --network $S['NETWORK'] --direction INGRESS --action ALLOW --rules 'tcp:22,tcp:3389' `
     --source-ranges $IapRange --target-tags $S['TAG'] --description 'IAP TCP forwarding to the PSC jump VM'
