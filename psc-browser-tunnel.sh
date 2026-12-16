@@ -31,7 +31,8 @@
 #                     Open the SOCKS proxy and a Chrome profile that uses it. Starts the VM if
 #                     it's stopped (AUTO_STOP=1 stops it again on close), reconnects when the
 #                     connection drops, and closes when the tunnel's Chrome quits, on Ctrl-C,
-#                     or on `stop`. Run again while open, it opens another Chrome window.
+#                     or on `stop`. Run again while open, it opens the workspace in the tunnel's
+#                     Chrome, and restarts that Chrome first if its proxy settings differ.
 #   6 test-path       While the tunnel is open: where the browser's workspace traffic goes
 #   7 down [--yes] [--remove-key]
 #                     Delete the VM, then the firewall rule unless another VM carries its tag
@@ -547,6 +548,21 @@ tunnel_chrome_pid() {
     { i = index($0, d); if (!i) next; c = substr($0, i + length(d), 1); if (c == "" || c == " ") { print $1; found = 1 } }'
 }
 
+# The command line of the tunnel's running Chrome, if it's running.
+tunnel_chrome_args() {
+  local pid
+  pid=$(tunnel_chrome_pid)
+  if [ -n "$pid" ]; then ps -ww -o args= -p "$pid" 2>/dev/null || true; fi
+}
+
+# True for 30 seconds after another run of this script closed the tunnel's Chrome to start it again.
+chrome_restarting() {
+  local at
+  at=$(cat "$TUNNEL_STATE.restart" 2>/dev/null || true)
+  case "$at" in ""|*[!0-9]*) return 1 ;; esac
+  [ $(( $(date +%s) - at )) -lt 30 ]
+}
+
 # Closes the tunnel's Chrome, whose proxy is gone once the tunnel closes: SIGTERM, which
 # Chrome takes as a normal quit, then SIGKILL if it's still running after 5 seconds.
 close_tunnel_chrome() {
@@ -692,6 +708,24 @@ launch_chrome() {
   else
     proxy_args=(--proxy-pac-url="$(pac_data_url "$h")")
   fi
+  # Chrome reads its proxy flags only when it starts. If the tunnel's profile is already open, a
+  # new start hands its URL to that Chrome, which keeps the proxy flags it started with, so in
+  # split mode another workspace's URL would go direct instead of through the tunnel. A tunnel
+  # Chrome started with other proxy flags is closed first. ps joins the arguments with spaces, so
+  # a flag matches only up to a space or the end of the line (port 1080 doesn't match 10800).
+  local running a
+  running=$(tunnel_chrome_args)
+  if [ -n "$running" ]; then
+    for a in "${proxy_args[@]}"; do
+      case "$running" in
+        *"$a "*|*"$a") ;;
+        *) warn "The tunnel's Chrome is open with other proxy settings (another workspace, mode, or port); closing it so the new ones apply"
+           # The marker tells an open tunnel that its Chrome is restarting, so it stays open.
+           mkdir -p "$STATE_DIR"; date +%s > "$TUNNEL_STATE.restart"
+           close_tunnel_chrome; break ;;
+      esac
+    done
+  fi
   local args=(--user-data-dir="$CHROME_PROFILE_DIR" --no-first-run --no-default-browser-check "${proxy_args[@]}" "https://$h/")
   if [ "$(uname)" = Darwin ]; then
     if ! open -na "Google Chrome" --args "${args[@]}" 2>/dev/null; then
@@ -760,6 +794,8 @@ cmd_tunnel() {
 
   if tunnel_open; then
     ok "The tunnel is already open on 127.0.0.1:$(state_value socks), since $(state_value started)"
+    # Chrome must use the port the open tunnel listens on, even if SOCKS_PORT changed since.
+    SOCKS_PORT=$(state_value socks)
     [ "$browser" = 1 ] && launch_chrome "$h"
     return 0
   fi
@@ -779,7 +815,7 @@ cmd_tunnel() {
   TUNNEL_OPENED=1
   ok "Proxy open on 127.0.0.1:$SOCKS_PORT"
   mkdir -p "$STATE_DIR"
-  rm -f "$TUNNEL_STATE.stop"
+  rm -f "$TUNNEL_STATE.stop" "$TUNNEL_STATE.restart"
   printf 'socks=%s\npid=%s\npid_start=%s\nstarted=%s\nmode=%s\n' \
     "$SOCKS_PORT" "$$" "$(proc_start $$)" "$(date '+%Y-%m-%d %H:%M')" "$MODE" > "$TUNNEL_STATE"
   [ "$browser" = 1 ] && launch_chrome "$h"
@@ -795,7 +831,8 @@ cmd_tunnel() {
   # Checked every second. Chrome's main process is watched by its process ID, which costs next
   # to nothing; the process list is read until Chrome is found, after that process ends, and
   # every 30 seconds in case the ID was reused. Two misses in a row mean it was closed, so a
-  # Chrome that restarts itself (after an update, for example) doesn't close the tunnel.
+  # Chrome that restarts itself (after an update, for example) doesn't close the tunnel. Misses
+  # don't count for 30 seconds after another run of this script restarts the tunnel's Chrome.
   since=$(date +%s)
   while true; do
     sleep 1
@@ -803,7 +840,8 @@ cmd_tunnel() {
     if [ -f "$TUNNEL_STATE.stop" ]; then step "Stop requested"; break; fi
     if [ "$browser" = 1 ] && { [ -z "$chrome_pid" ] || ! kill -0 "$chrome_pid" 2>/dev/null || [ $((pass % 30)) = 0 ]; }; then
       chrome_pid=$(tunnel_chrome_pid)
-      if [ -n "$chrome_pid" ]; then seen=1; missing=0
+      if [ -n "$chrome_pid" ]; then seen=1; missing=0; rm -f "$TUNNEL_STATE.restart"
+      elif [ "$seen" = 1 ] && chrome_restarting; then missing=0
       elif [ "$seen" = 1 ]; then
         missing=$((missing + 1))
         if [ "$missing" -ge 2 ]; then step "The tunnel's Chrome was closed"; break; fi

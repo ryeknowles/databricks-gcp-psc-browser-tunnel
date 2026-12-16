@@ -9,16 +9,24 @@
 #   tunnel closes (-KeepVm leaves it running this time).
 # - Closing the tunnel's Chrome window closes the tunnel, as do Ctrl-C and .\psc.cmd stop.
 # - Reconnects by itself when the connection drops, for example after sleep or a network change.
-# - Run again while the tunnel is open, it only opens another Chrome window.
+# - Run again while the tunnel is open, it opens the workspace in the tunnel's Chrome; a
+#   Chrome with other proxy settings is closed and started again first.
 #
 # split: only the workspace URL, the dp- URL and *.psc-auth.gcp.databricks.com go through
 # the VM. all: everything from that Chrome window does. See "Browser modes and sign-in" in
-# the README. Chrome takes the proxy settings when it starts the profile, so close any
-# window that uses CHROME_PROFILE_DIR before you switch modes.
+# the README. Chrome takes the proxy settings when it starts the profile, so the tunnel
+# closes and restarts a Chrome that uses CHROME_PROFILE_DIR with other settings.
 
 param([switch]$NoBrowser, [switch]$KeepVm, [switch]$PauseOnError)
 
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
+
+# True for 30 seconds after another run of this script closed the tunnel's Chrome to start it again.
+function Test-ChromeRestarting {
+  $at = Get-Content -LiteralPath "$stateFile.restart" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($at -notmatch '^\d+$') { return $false }
+  ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$at) -lt 30
+}
 
 function Start-TunnelChrome {
   New-Item -ItemType Directory -Force $S['CHROME_PROFILE_DIR'] | Out-Null
@@ -34,6 +42,18 @@ function FindProxyForURL(url, host) {
 }
 "@
     $proxy = '--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pac))
+  }
+  # Chrome reads its proxy flags only when it starts. If the tunnel's profile is already open, a
+  # new start hands its URL to that Chrome, which keeps the proxy flags it started with, so in
+  # split mode another workspace's URL would go direct instead of through the tunnel. A tunnel
+  # Chrome started with other proxy flags is closed first. A flag matches only up to a space or
+  # the end of the command line, so port 1080 doesn't match 10800.
+  $want = if ($S['MODE'] -eq 'all') { "--proxy-server=socks5://127.0.0.1:$socks" } else { $proxy }
+  if (@(Get-TunnelChrome | Where-Object { -not ($_.CommandLine -match ([regex]::Escape($want) + '(\s|"|$)')) }).Count) {
+    Write-Caution "The tunnel's Chrome is open with other proxy settings (another workspace, mode, or port); closing it so the new ones apply"
+    # The marker tells an open tunnel that its Chrome is restarting, so it stays open.
+    if ($stateFile) { Set-Content -LiteralPath "$stateFile.restart" -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -Encoding ASCII }
+    Close-TunnelChrome
   }
   $argLine = "--user-data-dir=`"$($S['CHROME_PROFILE_DIR'])`" --no-first-run --no-default-browser-check $proxy https://$h/"
   try {
@@ -94,6 +114,8 @@ try {
   $running = Get-TunnelState
   if ($running) {
     Write-Ok "The tunnel is already open on 127.0.0.1:$($running.Socks), since $($running.Started)"
+    # Chrome must use the port the open tunnel listens on, even if SOCKS_PORT changed since.
+    $socks = [int]$running.Socks
     if (-not $NoBrowser) { Start-TunnelChrome }
     return
   }
@@ -112,7 +134,7 @@ try {
   $ssh = Open-Proxy $attempts
   $opened = $true
   Write-Ok "Proxy open on 127.0.0.1:$socks"
-  Remove-Item -LiteralPath $stopFlag -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $stopFlag, "$stateFile.restart" -Force -ErrorAction SilentlyContinue
   $me = Get-Process -Id $PID
   @{ Socks = $socks; HostPid = $PID; HostStarted = $me.StartTime.ToString('o'); Started = (Get-Date -Format 'yyyy-MM-dd HH:mm');
      Mode = $S['MODE']; VmName = $S['VM_NAME'] } | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding ASCII
@@ -125,7 +147,8 @@ try {
   # Checked every second. Chrome's main process is watched through its handle, which costs
   # next to nothing; the process list (a WMI query, about 75 ms) is read only until Chrome is
   # found and after that process ends. Two misses in a row mean it was closed, so a Chrome
-  # that restarts itself (after an update, for example) doesn't close the tunnel.
+  # that restarts itself (after an update, for example) doesn't close the tunnel. Misses don't
+  # count for 30 seconds after another run of this script restarts the tunnel's Chrome.
   $seen = $false; $missing = 0; $since = Get-Date; $chromeProc = $null
   while ($true) {
     Start-Sleep -Seconds 1
@@ -133,7 +156,8 @@ try {
     if (-not $NoBrowser -and (-not $chromeProc -or $chromeProc.HasExited)) {
       $main = @(Get-TunnelChrome) | Select-Object -First 1
       $chromeProc = if ($main) { Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue }
-      if ($chromeProc) { $null = $chromeProc.Handle; $seen = $true; $missing = 0 }
+      if ($chromeProc) { $null = $chromeProc.Handle; $seen = $true; $missing = 0; Remove-Item -LiteralPath "$stateFile.restart" -Force -ErrorAction SilentlyContinue }
+      elseif ($seen -and (Test-ChromeRestarting)) { $missing = 0 }
       elseif ($seen) { $missing++; if ($missing -ge 2) { Write-Step 'The tunnel Chrome window was closed'; break } }
       elseif (((Get-Date) - $since).TotalSeconds -gt 60) {
         # Chrome never showed up with this profile; keep the tunnel until Ctrl-C.

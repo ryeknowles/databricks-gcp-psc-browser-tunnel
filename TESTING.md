@@ -321,12 +321,30 @@ Tested on 2026-12-16 from macOS (bash 3.2) at commit 1304ee6 (a7f1eab with the `
 | `iap-allowed` and `up-endpoints` on 27 made-up cases | No rule needed for a rule to all instances, one from `0.0.0.0/0` on all TCP ports, one for the tag, one for all protocols, a port range, a hierarchical allow, a hierarchical `goto_next` before a VPC allow, and a network policy deny evaluated after a VPC allow. A rule needed for a rule to another tag, a disabled rule, part of IAP's range, only tcp:3389, a rule for service accounts (the jump VM has none), a hierarchical or higher-priority VPC deny, a network policy deny evaluated first, a hierarchical rule on FQDNs (`unknown`), no rules, and no data; the partial range, the denies, and the FQDN rule each with a warning. All 8 endpoint cases passed: 5 tcp:443 verdicts, the table alone when the firewalls weren't read, and the old warning for no endpoints or a failed list. |
 | Simulated `test-iam`, 10 cases | The three permissions were left out only for the commands that don't need them. They were still checked when a policy denied IAP, when the effective firewalls couldn't be read, and when `NETWORK` wasn't set, and for `down` when the rule exists. The commands for using the VM made none of the three extra reads. The 14 earlier simulated cases and the 5 missing-tool cases still passed. |
 
+## Opening another workspace while the tunnel's Chrome is open
+
+Tested on 2026-12-16 from macOS (bash 3.2) at commit 756a686 with this change (the first row ran before it), through a new VM in us-east4 and an inbound endpoint in us-east4, against two serverless workspaces in us-east4: one with private access settings that turn public access off, and one with a context-based ingress policy that denies public access and allows the endpoint. The VM was created by hand, without guest attributes for its host keys.
+
+| Step | Result |
+|---|---|
+| Before the change: `tunnel` with the second workspace's settings while the first workspace's tunnel Chrome was open | Chrome reused the open window, whose proxy settings send only the first workspace's names and `*.psc-auth.gcp.databricks.com` through the tunnel, so requests to the second workspace's URL went straight to the internet and the ingress policy refused the sign-in with 403 "Request does not meet the requirements of the workspace's ingress network policy". |
+| `tunnel` with the first workspace's settings while the second workspace's Chrome was open | "The tunnel's Chrome is open with other proxy settings (another workspace, mode, or port); closing it so the new ones apply". The new Chrome's proxy settings named the first workspace. |
+| `tunnel` again with the same settings | No warning; the open Chrome was kept. |
+| `tunnel` with the second workspace's settings | The same warning; the new Chrome's proxy settings named the second workspace. |
+| `tunnel` with no tunnel Chrome open (the tunnel itself open) | No warning; Chrome started with the second workspace's proxy settings. An earlier version of this change exited here under `set -e`, before starting Chrome. |
+| A tunnel opened by `tunnel` in another terminal, then `tunnel` with the first workspace's settings | The warning, a new Chrome for the first workspace, and the other terminal's tunnel stayed open. |
+| The same tunnel, with the restart marker written by hand and the tunnel's Chrome closed for 8 seconds | The tunnel stayed open; the next `tunnel` started Chrome with no warning, and the open tunnel removed the marker once it saw Chrome again. |
+| Quitting the tunnel's Chrome with no marker | "The tunnel's Chrome was closed" and "Tunnel closed" after about 2 seconds, as before this change. |
+| The flag match on three made-up `ps` lines in `MODE=all` | `--proxy-server=socks5://127.0.0.1:1080` didn't match a Chrome started on port 10800, and matched one on port 1080, both mid-line and at the end of the line. |
+| Sign-in through the tunnel to each workspace | Both workspaces loaded. The same sign-in from the internet was refused with 403 on both. |
+| The VM without host keys in its guest attributes | The first run warned "The VM publishes no host keys" and kept the key ssh saw; later runs used it ("Host keys from an earlier run"). |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
 - `test-iam` with an account that lacks permissions (simulated answers only; the live run's account had them all), and `down` keeping the firewall rule while another VM carries its tag (a stand-in for gcloud only)
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects
-- A VM without host keys in its guest attributes, and `rdp`
+- `rdp`
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
 - `up` creating its rule on a real network since it reads the network's firewalls (the transit VPC's own rule lets IAP in, so that path ran only with `DRY_RUN=1` and a stand-in: the create command was printed, not run)
 - Ctrl-C in the Windows tunnel's window, and a real mouse double-click of `psc.cmd` and the shortcut (they were opened through the Windows shell, as a double-click opens them, from a script)
@@ -340,5 +358,8 @@ Tested on 2026-12-16 from macOS (bash 3.2) at commit 1304ee6 (a7f1eab with the `
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder
-- Context-based ingress private access policies, and an endpoint in a different region from the workspace
+- An endpoint in a different region from the workspace
+- The Windows check for a tunnel Chrome that's open with other proxy settings, and its restart marker (tested on macOS only)
+- Switching `MODE` or `SOCKS_PORT` while the tunnel's Chrome is open (only a change of workspace, in split mode, was tested), and the open tunnel's port taking the place of a changed `SOCKS_PORT`
+- On Windows: a VM without host keys in its guest attributes, and a workspace with a context-based ingress policy that denies public access and allows the endpoint (both ran on macOS only)
 - `MODE=all` with Cloud NAT, and sign-in with an identity provider other than the test account's

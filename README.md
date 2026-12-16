@@ -111,7 +111,7 @@ The proxy opens in about 2 to 4 seconds when the VM is running, about 40 to 55 s
 
 - **Closing.** On Windows, closing the tunnel's Chrome windows closes the tunnel. On Linux, Chrome normally exits when its last window closes, and that closes the tunnel. On macOS, Chrome keeps running without windows, so quit it with Cmd-Q. Ctrl-C in the tunnel's terminal or PowerShell window, or `stop` from another one, also closes the tunnel, and then quits the tunnel's Chrome, whose proxy is gone (tested with `stop` on macOS and Windows, and Ctrl-C on macOS). You can minimize the tunnel's window.
 - **Dropped connections.** The tunnel reconnects by itself (tested by ending its `ssh`, not yet with a real sleep or network change).
-- **More windows.** Running it again while the tunnel is open opens another Chrome window.
+- **More windows.** Running it again while the tunnel is open opens the workspace in the tunnel's Chrome. If that Chrome has other proxy settings (another workspace, mode, or port), the script closes it and starts it again with the new ones, and the open tunnel stays up.
 - **`AUTO_STOP=1`** in the settings stops the VM when the tunnel closes and starts it again the next time, so you pay mostly for the disk. `./psc.sh start --keep-vm` leaves it running this once. Leave `AUTO_STOP` off on a VM that several people use: closing any one tunnel stops the VM for everyone. Stopping deletes nothing; see [Updating and removing](#updating-and-removing) to remove the VM and the rest.
 
 | `./psc.sh` command | What it does |
@@ -209,7 +209,7 @@ When unified login is on, Databricks redirects workspace sign-in to `accounts.gc
 
 Use `split` for day-to-day access. `MODE=all ./psc.sh` (on Windows, `$env:MODE = 'all'` before `.\psc.cmd`; it stays set in that window until `Remove-Item Env:MODE`) shows what a browser inside the transit VPC sees.
 
-Chrome takes the proxy settings when it starts the profile in `CHROME_PROFILE_DIR`. Close any window that uses that profile before you switch modes.
+Chrome takes the proxy settings when it starts the profile in `CHROME_PROFILE_DIR`, so when the mode changes, the tunnel closes the Chrome that uses that profile and starts it again with the new settings.
 
 ## Checking that traffic goes through the endpoint
 
