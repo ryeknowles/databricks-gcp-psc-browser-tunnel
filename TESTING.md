@@ -306,6 +306,21 @@ Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC,
 | `up` with `DRY_RUN=1` on both platforms | The endpoint table as before, then "tcp:443 from the VM to (endpoint IP): allowed by implied egress allow" |
 | The same with a stand-in effective-firewalls read | With an egress deny-all rule: a warning naming it. When the read failed: the table only. An endpoint on another network got no verdict; no endpoints gave the old warning |
 
+## macOS: `up` and `test-iam` with an IAP rule already on the network
+
+Tested on 2026-12-16 from macOS (bash 3.2) at commit 1304ee6 (a7f1eab with the `wait_iap` fix of the section above), against the same workspace and transit VPC, with a new VM name, network tag, and rule name. Afterwards the project had no VM and the VPC had the same two rules as before.
+
+| Step | Result |
+|---|---|
+| `up` with `DRY_RUN=1`, then `up` | Both: "Not needed: IAP can already reach tcp:22 on VMs tagged psc-test-up-1216 (VPC rule transit-allow-iap-ssh)", the tcp:3389 warning, the endpoint table, and "tcp:443 from the VM to (endpoint IP): allowed by implied egress allow". `up` created the VM and no firewall rule. |
+| `test-firewall`, `check`, and `tunnel --no-browser --keep-vm` on the new VM | `test-firewall` passed, with tcp:22 allowed by the VPC's rule. `check` resolved the workspace, `dp-`, and `psc-auth` names to the endpoint and got HTTPS 303. Through the tunnel's proxy the workspace answered 303, and `stop` closed the tunnel. |
+| `down --yes --remove-key` | Deleted the VM, found no rule named `FW_RULE` to delete, and removed the host keys and the OS Login key. |
+| `test-iam --commands up,down`, then with `FW_RULE` set to the VPC's rule | The first: "Not needed for up, down" with the three permissions, naming the VPC's rule. The second: create and `updatePolicy` not needed for `up`; `down` was still checked for delete and `updatePolicy`. Both passed. |
+| `test-iam` for the commands for using the VM, then for every command | No "Not needed" line for the first; the second had it for `up` and `down`. Both passed. |
+| `up` with `DRY_RUN=1` and a stand-in gcloud for three reads, 11 cases | When the effective-firewalls read failed or printed nothing: the warning "Couldn't read the rules already on transit-vpc", the create command printed, and the endpoint table without a tcp:443 verdict. When the only IAP rule targeted another tag: the create command printed. When a hierarchical policy, or a network policy evaluated before the VPC rules, denied tcp:22 from IAP: a warning naming it, then the create command; evaluated after them, the same network policy left the rule not needed. An egress deny-all rule: the tcp:443 warning naming it. An endpoint on another network: listed, with no verdict. No endpoints, or a failed list: the old warning. With real reads and `FW_RULE` set to the VPC's rule: "Already exists; left as it is". |
+| `iap-allowed` and `up-endpoints` on 27 made-up cases | No rule needed for a rule to all instances, one from `0.0.0.0/0` on all TCP ports, one for the tag, one for all protocols, a port range, a hierarchical allow, a hierarchical `goto_next` before a VPC allow, and a network policy deny evaluated after a VPC allow. A rule needed for a rule to another tag, a disabled rule, part of IAP's range, only tcp:3389, a rule for service accounts (the jump VM has none), a hierarchical or higher-priority VPC deny, a network policy deny evaluated first, a hierarchical rule on FQDNs (`unknown`), no rules, and no data; the partial range, the denies, and the FQDN rule each with a warning. All 8 endpoint cases passed: 5 tcp:443 verdicts, the table alone when the firewalls weren't read, and the old warning for no endpoints or a failed list. |
+| Simulated `test-iam`, 10 cases | The three permissions were left out only for the commands that don't need them. They were still checked when a policy denied IAP, when the effective firewalls couldn't be read, and when `NETWORK` wasn't set, and for `down` when the rule exists. The commands for using the VM made none of the three extra reads. The 14 earlier simulated cases and the 5 missing-tool cases still passed. |
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -313,6 +328,7 @@ Tested on 2026-12-16 from Windows 11 against the same workspace and transit VPC,
 - `find-settings` in a project with both a back-end pair and an inbound endpoint, and with more than 40 projects
 - A VM without host keys in its guest attributes, and `rdp`
 - Hierarchical, network, and system firewall policies in a real VPC (made-up rule sets only)
+- `up` creating its rule on a real network since it reads the network's firewalls (the transit VPC's own rule lets IAP in, so that path ran only with `DRY_RUN=1` and a stand-in: the create command was printed, not run)
 - Ctrl-C in the Windows tunnel's window, and a real mouse double-click of `psc.cmd` and the shortcut (they were opened through the Windows shell, as a double-click opens them, from a script)
 - A real sleep or network change (a dropped connection was simulated by ending `ssh`)
 - `./psc.sh setup` with a hand-typed file that holds only the five required settings, and offering the file after a search fails, on macOS or Linux (a complete file written by an earlier `setup` was used at `Use these settings?` on macOS)
