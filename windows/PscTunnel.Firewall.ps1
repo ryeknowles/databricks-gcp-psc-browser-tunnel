@@ -116,7 +116,7 @@ function Get-PolicyCandidates($Policy, $Traffic, [string]$NetworkUrl) {
 
 # Walks candidates in priority order. Returns allow, deny, partly-denied, unknown or next.
 function Resolve-Candidates($Candidates) {
-  $sorted = @($Candidates | Where-Object { $_ } | Sort-Object Priority, @{ e = { if ($_.Action -eq 'deny') { 0 } else { 1 } } })
+  $sorted = @($Candidates | Where-Object { $_ } | Sort-Object Priority, @{ e = { if ($_.Action -eq 'deny') { 0 } else { 1 } } }, Name)
   $partialAllow = $null
   foreach ($c in $sorted) {
     if ($c.Coverage -eq 'partial') {

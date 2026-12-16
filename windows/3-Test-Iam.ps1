@@ -23,12 +23,21 @@ param(
 . (Join-Path $PSScriptRoot 'PscTunnel.Common.ps1')
 Assert-Settings PROJECT, NETWORK_PROJECT, REGION, SUBNET
 $account = Show-Account
-$impersonated = Get-Gcloud config get-value auth/impersonate_service_account
+# These gcloud reads don't depend on each other, so they run side by side; the organization
+# above the VM project matters only for the scripts that log in to the VM.
+$readImpersonated = Start-GcloudRead config get-value auth/impersonate_service_account
+$readToken = Start-GcloudRead auth print-access-token
+$readAncestors = $null
+if (@($Scripts -split ',' | Where-Object { $_.Trim() -in '4', '5', '6' }).Count) {
+  $readAncestors = Start-GcloudRead projects get-ancestors $S['PROJECT'] '--format=value(id,type)'
+}
+$impersonated = Receive-GcloudRead $readImpersonated
+$token = Receive-GcloudRead $readToken
+$ancestors = if ($readAncestors) { @(Receive-GcloudRead $readAncestors) } else { @() }
 if ($impersonated) { $account = "$impersonated".Trim(); Write-Step "Impersonating $account" }
 if (-not $Member) {
   $Member = if ($account -like '*.gserviceaccount.com') { "serviceAccount:$account" } else { "user:$account" }
 }
-$token = Get-Gcloud auth print-access-token
 if (-not $token) { throw 'gcloud auth print-access-token failed; run: gcloud auth login' }
 $headers = @{ Authorization = "Bearer $("$token".Trim())" }
 
@@ -158,7 +167,7 @@ $scopes = [ordered]@{
 
 # Users from outside the VM project's organization need roles/compute.osLoginExternalUser there.
 if (@($wanted | Where-Object { $_ -in 4, 5, 6 }).Count) {
-  $org = (@(Get-Gcloud projects get-ancestors $S['PROJECT'] '--format=value(id,type)') | Where-Object { $_ -match "`torganization$" }) -replace "`t.*", ''
+  $org = (@($ancestors) | Where-Object { $_ -match "`torganization$" }) -replace "`t.*", ''
   $domain = if ($org) { Get-Gcloud organizations describe $org '--format=value(displayName)' }
   $orgNote = if (-not $org) { 'No organization above the VM project; OS Login from another organization not checked' }
     elseif (-not $domain) { "Couldn't read organization $org; if your account isn't in it, you need roles/compute.osLoginExternalUser there" }

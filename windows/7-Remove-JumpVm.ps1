@@ -11,17 +11,23 @@ Assert-Settings PROJECT, NETWORK_PROJECT, ZONE
 Show-Account | Out-Null
 $quiet = @(); if ($Yes) { $quiet = @('--quiet') }
 
+# The reads, side by side: the VM, the rule, and other VMs that carry the rule's tag.
+$readVm = Start-GcloudRead compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] '--format=value(name)'
+$readRule = Start-GcloudRead compute firewall-rules describe $S['FW_RULE'] --project $S['NETWORK_PROJECT'] '--format=value(name)'
+$readOthers = @(foreach ($p in @($S['PROJECT'], $S['NETWORK_PROJECT']) | Select-Object -Unique) {
+  Start-GcloudRead compute instances list --project $p "--filter=tags.items=$($S['TAG']) AND NOT name=$($S['VM_NAME'])" '--format=value(name)'
+})
+$vmExists = [bool](Receive-GcloudRead $readVm)
+$ruleExists = [bool](Receive-GcloudRead $readRule)
+$others = @(foreach ($r in $readOthers) { @(Receive-GcloudRead $r) | Where-Object { $_ } })
+
 Write-Step "VM $($S['VM_NAME']) in $($S['PROJECT']), $($S['ZONE'])"
-if (Get-Gcloud compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] '--format=value(name)') {
+if ($vmExists) {
   Invoke-GcloudChange compute instances delete $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] @quiet
 } else { Write-Ok 'Not found; nothing to delete' }
 
 Write-Step "Firewall rule $($S['FW_RULE']) in $($S['NETWORK_PROJECT'])"
-$others = @()
-foreach ($p in @($S['PROJECT'], $S['NETWORK_PROJECT']) | Select-Object -Unique) {
-  $others += @(Get-Gcloud compute instances list --project $p "--filter=tags.items=$($S['TAG']) AND name!=$($S['VM_NAME'])" '--format=value(name)') | Where-Object { $_ }
-}
-if (-not (Get-Gcloud compute firewall-rules describe $S['FW_RULE'] --project $S['NETWORK_PROJECT'] '--format=value(name)')) {
+if (-not $ruleExists) {
   Write-Ok 'Not found; nothing to delete'
 } elseif ($others) {
   Write-Caution "Kept: these VMs also carry the tag $($S['TAG']): $($others -join ', ')"

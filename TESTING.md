@@ -198,6 +198,37 @@ The earlier Windows runs made the SSH key beforehand. A user's first run of `4-T
 | Complete file, OpenSSH client missing | Used the file, then `Missing: the OpenSSH client`, exit 1, no `Next:` line | The same; `Next:` used to print here too, and now doesn't |
 | `psc.cmd setup` from a file typed by hand: the five required settings and test names, no `NETWORK_PROJECT`, `ZONE` or `AUTO_STOP` | Used the file, checked every role, created the rule and VM, passed the firewall and workspace checks, wrote `AUTO_STOP=0`, made both shortcuts and opened the tunnel: 77 seconds from launch to an open proxy; the workspace answered 303 through it. `stop` closed it and its Chrome; `remove -Yes -RemoveKey` deleted the VM, rule and key | Not run live |
 
+## Windows: speed
+
+Each gcloud call spends about a second starting, and most steps made several in a row. Reads that don't depend on each other now run side by side (`Start-GcloudRead`, `Receive-GcloudRead`), and the settings search lists up to 8 projects at a time. Eight reads took 5.8 seconds one by one and 1.4 seconds side by side. Times are from Windows 11 against a running test VM, old and new scripts taking turns.
+
+| Step | Before | After |
+|---|---|---|
+| `1-New-JumpVm.ps1` with the VM and rule already there | 5.1 seconds | 1.8 |
+| `2-Test-Firewall.ps1` | 5.5 to 5.6 | 2.1 to 2.2 |
+| `3-Test-Iam.ps1` (all scripts) | 4.9 | 3.5 |
+| `4-Test-Workspace.ps1`, which now starts the IAP tunnel while it reads the key and host keys | 3.9 to 5.2 | 2.9 to 3.1 |
+| `psc.cmd check` | 15.4 to 16.5 | 10.4 to 11.4 |
+| `0-Find-Settings.ps1`, searching all 7 projects | 16.1 to 16.8 | 9.5 to 10.3 |
+| `0-Find-Settings.ps1 <project>` (its reads depend on each other) | 6.6 | 6.4 |
+
+The tunnel:
+
+| Check | Before | After |
+|---|---|---|
+| Launch to an open proxy, VM running | 3.4 to 5.0 seconds | 2.4 to 2.6 |
+| Closing the tunnel's Chrome to the tunnel closing | 3.8 to 4.3 seconds (up to about 9) | 1.9 to 2.0 |
+| The tunnel script's CPU time over 30 idle seconds | 78 to 109 ms, with a process-list (WMI) query every 3 seconds | 47 to 63 ms; Chrome's main process is watched through its handle every second, and the process list is read again only when that process ends |
+| sshd's log, per IAP tunnel | Two connections closed before the key exchange: gcloud's own check, and the script's test connection to gcloud's port | One, gcloud's own. The script now reads the listening sockets instead of connecting |
+| `Local port [n] is not available` | Once in three baseline `check` runs (a port Windows handed out was taken before gcloud bound it) | Ports come from 20000-39999, outside the range Windows uses for outgoing connections; a taken port is retried at once |
+
+What the tests found and what was fixed before the commit:
+
+- The first version left an early IAP tunnel running after each `4-Test-Workspace.ps1` run. PowerShell variable names ignore case, so the loop's `$tunnel = $null` in `Invoke-VmScript` cleared its `-Tunnel` parameter. Two `gcloud` processes from those runs were stopped by hand. Since the fix, the step uses its one tunnel, and a copy made to fail while reading the host keys left no `gcloud` process. That cleanup now sits in `finally`, so Ctrl-C at the key's passphrase prompt stops the tunnel too.
+- `2-Test-Firewall.ps1` named either of two rules that allow port 22 at the same priority, depending on the order gcloud returned them. Ties now go by rule name, on Windows and in `psc_tunnel_checks.py`. The verdict was the same either way.
+
+With a VM that had just been created, the early tunnel failed while sshd started, and the step retried every 15 seconds as before (49 seconds, three tunnels). The output of every step matched the old scripts' output, apart from those two fixes and the search's progress line. `psc.cmd setup` from nothing passed every step and opened the tunnel; `check`, `status` and `stop` passed with it open; `remove -Yes -RemoveKey` deleted the VM, rule and key, leaving no tunnel process.
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`

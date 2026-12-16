@@ -8,10 +8,6 @@
 Assert-Settings PROJECT, ZONE, WORKSPACE_REGION
 Show-Account | Out-Null
 $h = Get-WorkspaceHost
-$user = Initialize-OsLoginKey
-Write-Ok "OS Login user $user"
-$strict = Initialize-KnownHosts
-
 $r = $S['WORKSPACE_REGION']
 $remote = @"
 for n in $h dp-$h $r.psc-auth.gcp.databricks.com $r.psc.gcp.databricks.com accounts.gcp.databricks.com; do
@@ -22,7 +18,15 @@ echo
 curl -sS -o /dev/null --max-time 20 -w '  HTTPS https://$h/ -> %{http_code} from %{remote_ip}\n' https://$h/ || echo '  HTTPS call failed (check egress firewall rules and the endpoint status)'
 "@
 
-Write-Step "Resolving from $($S['VM_NAME']) (the workspace names should return the inbound endpoint IP)"
-$rc = Invoke-VmScript -Script $remote -User $user -Strict $strict -Attempts 6
+# gcloud takes a second or two to start the IAP tunnel; it does that while the key and the
+# host keys are read. finally, not catch: it also runs on Ctrl-C (at the key's passphrase prompt).
+$tunnel = Start-IapTunnel -RemotePort 22 -NoWait
+try {
+  $user = Initialize-OsLoginKey
+  Write-Ok "OS Login user $user"
+  $strict = Initialize-KnownHosts
+  Write-Step "Resolving from $($S['VM_NAME']) (the workspace names should return the inbound endpoint IP)"
+  $rc = Invoke-VmScript -Script $remote -User $user -Strict $strict -Attempts 6 -Tunnel $tunnel
+} finally { Stop-IapTunnel $tunnel }
 if ($rc -ne 0) { Write-Bad "ssh exited with $rc"; exit $rc }
 Write-Step 'Next: .\windows\5-Start-Tunnel.ps1'

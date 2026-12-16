@@ -78,8 +78,6 @@ foreach ($c in $iapConns) {
 }
 
 Write-Step "On $($S['VM_NAME'])"
-$user = Initialize-OsLoginKey
-$strict = Initialize-KnownHosts
 $remote = @'
 ep=$(getent hosts __HOST__ | awk '{print $1}' | head -1)
 echo "endpoint ${ep:-none}"
@@ -90,9 +88,13 @@ ss -tniH state established "( dport = :443 and dst ${ep:-0.0.0.0} )" | awk '
   END { printf "endpoint-conns %d %d %d\n", n, s, r }'
 '@ -replace '__HOST__', $h
 $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($remote -replace "`r", '')))
-$tunnel = $null
+# gcloud starts the IAP tunnel while the key and the host keys are read. finally, not
+# catch: it also runs on Ctrl-C (at the key's passphrase prompt).
+$tunnel = Start-IapTunnel -RemotePort 22 -NoWait
 try {
-  $tunnel = Start-IapTunnel -RemotePort 22
+  $user = Initialize-OsLoginKey
+  $strict = Initialize-KnownHosts
+  Wait-IapTunnel $tunnel
   $out = @(& ssh @(Get-SshArgs $user $strict $tunnel) "echo $b64 | base64 -d | bash")
   $rc = $LASTEXITCODE
 } finally { Stop-IapTunnel $tunnel }

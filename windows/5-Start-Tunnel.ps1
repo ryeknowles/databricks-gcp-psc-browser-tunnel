@@ -122,12 +122,18 @@ try {
   $vmNote = if ($stopVm) { ', and stops the VM' } else { '' }
   Write-Step "$how$vmNote ($also). You can minimize this window."
 
-  $seen = $false; $missing = 0; $since = Get-Date
+  # Checked every second. Chrome's main process is watched through its handle, which costs
+  # next to nothing; the process list (a WMI query, about 75 ms) is read only until Chrome is
+  # found and after that process ends. Two misses in a row mean it was closed, so a Chrome
+  # that restarts itself (after an update, for example) doesn't close the tunnel.
+  $seen = $false; $missing = 0; $since = Get-Date; $chromeProc = $null
   while ($true) {
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 1
     if (Test-Path -LiteralPath $stopFlag) { Write-Step 'Stop requested'; break }
-    if (-not $NoBrowser) {
-      if (Get-TunnelChrome) { $seen = $true; $missing = 0 }
+    if (-not $NoBrowser -and (-not $chromeProc -or $chromeProc.HasExited)) {
+      $main = @(Get-TunnelChrome) | Select-Object -First 1
+      $chromeProc = if ($main) { Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue }
+      if ($chromeProc) { $null = $chromeProc.Handle; $seen = $true; $missing = 0 }
       elseif ($seen) { $missing++; if ($missing -ge 2) { Write-Step 'The tunnel Chrome window was closed'; break } }
       elseif (((Get-Date) - $since).TotalSeconds -gt 60) {
         # Chrome never showed up with this profile; keep the tunnel until Ctrl-C.

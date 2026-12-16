@@ -636,7 +636,7 @@ def policy_candidates(policy, traffic, network_url):
 
 def resolve_candidates(cands):
     """Walks candidates in priority order: allow, deny, partly-denied, unknown or next."""
-    srt = sorted(cands, key=lambda c: (c['priority'], 0 if c['action'] == 'deny' else 1))
+    srt = sorted(cands, key=lambda c: (c['priority'], 0 if c['action'] == 'deny' else 1, c['name']))
     partial_allow = None
     for c in srt:
         if c['coverage'] == 'partial':

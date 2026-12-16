@@ -139,8 +139,10 @@ if ($offerFirst) {
 }
 
 # --- Endpoints ---------------------------------------------------------------------------
-function Get-Endpoints([string]$InProject) {
-  $eps = @(Get-GcloudJson compute forwarding-rules list --project $InProject '--filter=target~serviceAttachments' --quiet) | Where-Object { $_ }
+# -Read: a read of the forwarding rules started earlier with Start-GcloudRead.
+function Get-Endpoints([string]$InProject, $Read) {
+  if (-not $Read) { $Read = Start-GcloudRead compute forwarding-rules list --project $InProject '--filter=target~serviceAttachments' --quiet --format=json }
+  $eps = @(Receive-GcloudJson $Read) | Where-Object { $_ }
   # Databricks has two service attachments per region: plproxy-... (the workspace's web
   # app and REST API) and ngrok-... (the secure cluster connectivity relay). An inbound
   # endpoint goes to plproxy alone. A back-end setup has an endpoint to each, in the
@@ -175,13 +177,14 @@ if (-not $NetworkProject) {
     $projects = if ($exact) { $exact } else { @($projects | Where-Object { $_ -like "*$($f.Trim())*" }) }
     if (-not $projects) { Write-Bad "No project matches '$f'"; Stop-Search }
   }
-  Write-Host "  $($projects.Count) project(s); a few seconds each" -ForegroundColor DarkGray
+  Write-Host "  $($projects.Count) project(s), up to 8 at a time" -ForegroundColor DarkGray
   $env:CLOUDSDK_CORE_DISABLE_PROMPTS = '1'   # don't offer to enable the Compute API where it's off
-  $found = @(); $i = 0
-  foreach ($p in $projects) {
-    $i++
-    Write-Progress -Activity 'Searching projects for inbound PSC endpoints' -Status $p -PercentComplete (100 * $i / $projects.Count)
-    $found += @(Get-Endpoints $p | Where-Object { $_.Kind -eq 'inbound' })
+  $found = @()
+  for ($i = 0; $i -lt $projects.Count; $i += 8) {
+    $batch = @($projects[$i..([Math]::Min($i + 8, $projects.Count) - 1)])
+    Write-Progress -Activity 'Searching projects for inbound PSC endpoints' -Status ($batch -join ', ') -PercentComplete (100 * $i / $projects.Count)
+    $reads = @(foreach ($p in $batch) { Start-GcloudRead compute forwarding-rules list --project $p '--filter=target~serviceAttachments' --quiet --format=json })
+    for ($j = 0; $j -lt $batch.Count; $j++) { $found += @(Get-Endpoints $batch[$j] $reads[$j] | Where-Object { $_.Kind -eq 'inbound' }) }
   }
   Write-Progress -Activity 'Searching projects for inbound PSC endpoints' -Completed
   Remove-Item Env:CLOUDSDK_CORE_DISABLE_PROMPTS

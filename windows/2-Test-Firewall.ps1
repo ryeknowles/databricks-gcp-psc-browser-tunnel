@@ -13,8 +13,20 @@ Assert-Settings PROJECT, NETWORK_PROJECT, REGION, ZONE, NETWORK
 Show-Account | Out-Null
 $failed = 0
 
+# The four reads don't depend on each other, so they run side by side.
+$reads = @{
+  Vm     = Start-GcloudRead compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] --format=json
+  Order  = Start-GcloudRead compute networks describe $S['NETWORK'] --project $S['NETWORK_PROJECT'] '--format=value(networkFirewallPolicyEnforcementOrder)'
+  Eff    = Start-GcloudRead compute instances network-interfaces get-effective-firewalls $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT'] --format=json
+  Eps    = Start-GcloudRead compute forwarding-rules list --project $S['NETWORK_PROJECT'] --regions $S['REGION'] '--filter=target~serviceAttachments' --format=json
+}
+$vm = Receive-GcloudJson $reads.Vm
+$order = Receive-GcloudRead $reads.Order
+$eff = Receive-GcloudJson $reads.Eff
+$effError = $script:GcloudError
+$epList = Receive-GcloudJson $reads.Eps
+
 Write-Step "VM $($S['VM_NAME']) in $($S['PROJECT']), $($S['ZONE'])"
-$vm = Get-GcloudJson compute instances describe $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT']
 if (-not $vm) { throw "VM $($S['VM_NAME']) not found; run .\windows\1-New-JumpVm.ps1 first" }
 $nic = @($vm.networkInterfaces)[0]
 $tags = @(Get-Prop (Get-Prop $vm 'tags') 'items') | Where-Object { $_ }
@@ -24,12 +36,11 @@ if ($tags -contains $S['TAG']) { Write-Ok "Network tag $($S['TAG'])" } else { Wr
 $meta = @{}; foreach ($i in @(Get-Prop (Get-Prop $vm 'metadata') 'items')) { if ($i) { $meta[$i.key] = $i.value } }
 if ($meta['enable-oslogin'] -eq 'TRUE') { Write-Ok 'OS Login on' } else { Write-Caution 'enable-oslogin isn''t TRUE in the VM metadata (it may be set on the project)' }
 $networkUrl = $nic.network
-$order = Get-Gcloud compute networks describe $S['NETWORK'] --project $S['NETWORK_PROJECT'] '--format=value(networkFirewallPolicyEnforcementOrder)'
+$order = "$order".Trim()
 if (-not $order) { $order = 'AFTER_CLASSIC_FIREWALL' }
 
 Write-Step 'Rules and policies that apply to the VM''s network interface'
-$eff = Get-GcloudJson compute instances network-interfaces get-effective-firewalls $S['VM_NAME'] --zone $S['ZONE'] --project $S['PROJECT']
-if (-not $eff) { throw 'Couldn''t read the effective firewalls (needs compute.instances.getEffectiveFirewalls)' }
+if (-not $eff) { throw "Couldn't read the effective firewalls (needs compute.instances.getEffectiveFirewalls): $effError" }
 $policies = @(Get-Prop $eff 'firewallPolicys') | Where-Object { $_ }
 "  VPC firewall rules: $(@(Get-Prop $eff 'firewalls' | Where-Object { $_ }).Count)"
 "  Firewall policies: $(if ($policies) { ($policies | ForEach-Object { Get-PolicyLabel $_ }) -join '; ' } else { 'none' })"
@@ -48,7 +59,7 @@ Show-Verdict 'tcp:22 (SSH, for the tunnel)' @{ Direction = 'INGRESS'; Peer = $Ia
 Show-Verdict 'tcp:3389 (RDP, optional)' @{ Direction = 'INGRESS'; Peer = $IapRange; Port = 3389 } $false
 
 Write-Step "Egress to the PSC endpoints to Databricks on $($S['NETWORK'])"
-$eps = @(Get-GcloudJson compute forwarding-rules list --project $S['NETWORK_PROJECT'] --regions $S['REGION'] '--filter=target~serviceAttachments') |
+$eps = @($epList) |
   Where-Object { $_ -and ($_.network -replace '^.*/', '') -eq $S['NETWORK'] }
 if (-not $eps) { Write-Caution "No PSC endpoints to service attachments found on $($S['NETWORK']) in $($S['REGION']) (or no permission to list them)" }
 foreach ($ep in $eps) {

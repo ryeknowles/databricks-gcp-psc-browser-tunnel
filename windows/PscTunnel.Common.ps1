@@ -106,15 +106,66 @@ function Invoke-GcloudRead([string[]]$GcloudArgs) {
   } finally {
     Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
   }
-  if ($code -ne 0 -or $err -match 'Some requests did not succeed') {
+  return (Complete-GcloudRead $code $out $err)
+}
+
+# What a gcloud read returns: its output, or $null when it failed, with its error line in
+# $script:GcloudError.
+function Complete-GcloudRead([int]$Code, $Out, [string]$Err) {
+  if ($Code -ne 0 -or $Err -match 'Some requests did not succeed') {
     # Keep gcloud's own lines, not PowerShell's record of them (gcloud.ps1 prefixes the
     # first one with "python.exe : " and adds "At ...", "+ ..." lines) or its warnings.
-    $lines = @($err -split "`r?`n" | ForEach-Object { ($_.Trim() -replace '^[\w.]+ : ', '') -replace '^- ', '' } | Where-Object {
+    $lines = @($Err -split "`r?`n" | ForEach-Object { ($_.Trim() -replace '^[\w.]+ : ', '') -replace '^- ', '' } | Where-Object {
       $_ -and $_ -notmatch '^(WARNING:|At \S.*char:\d+|\+|CategoryInfo|FullyQualifiedErrorId)' })
     $script:GcloudError = ($lines -join ' ')
     return $null
   }
-  return $out
+  return $Out
+}
+
+# gcloud reads that run side by side, since each gcloud call spends about a second starting:
+# Start-GcloudRead starts one in the background, Receive-GcloudRead (or Receive-GcloudJson)
+# waits for it and returns what Get-Gcloud (Get-GcloudJson) would. Receive every read you
+# start, which also removes its temporary files. gcloud.cmd is safe here: it passes %* to
+# Python with delayed expansion off, outside any ( ) block; an argument with & | < > ^
+# would still upset cmd, so such a read runs at once, the usual way.
+function Start-GcloudRead {
+  $a = [string[]]@($args | ForEach-Object { "$_" })
+  if (@($a | Where-Object { $_ -match '[&|<>^]' }).Count) {
+    $out = Invoke-GcloudRead $a
+    return [pscustomobject]@{ Done = $true; Out = $out; Error = $script:GcloudError }
+  }
+  $dir = Join-Path $env:TEMP 'psc-browser-tunnel'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $id = [guid]::NewGuid().ToString('N')
+  $outFile = Join-Path $dir "gcloud-$id.out"; $errFile = Join-Path $dir "gcloud-$id.err"
+  $p = Start-Process -FilePath (Get-Command gcloud.cmd -ErrorAction Stop).Source -ArgumentList (Format-Args $a) `
+    -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+  $null = $p.Handle   # keeps the handle, so ExitCode is there after gcloud exits
+  return [pscustomobject]@{ Done = $false; Process = $p; OutFile = $outFile; ErrFile = $errFile }
+}
+
+function Receive-GcloudRead($Read) {
+  if ($Read.Done) { $script:GcloudError = $Read.Error; return $Read.Out }
+  $Read.Process.WaitForExit()
+  try {
+    $out = @(Get-Content -LiteralPath $Read.OutFile -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $err = "$(Get-Content -LiteralPath $Read.ErrFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
+  } finally {
+    Remove-Item -LiteralPath $Read.OutFile, $Read.ErrFile -Force -ErrorAction SilentlyContinue
+  }
+  $script:GcloudError = ''
+  $r = Complete-GcloudRead $Read.Process.ExitCode $out $err
+  if ($null -eq $r -or -not $r.Count) { return $null }
+  return $r
+}
+
+function Receive-GcloudJson($Read) {
+  $out = Receive-GcloudRead $Read
+  if ($null -eq $out) { return $null }
+  $text = ($out | Out-String)
+  if (-not $text.Trim()) { return $null }
+  return ($text | ConvertFrom-Json)
 }
 
 function Get-Gcloud { return (Invoke-GcloudRead $args) }
@@ -180,13 +231,26 @@ function Get-WorkspaceHost {
   return $h
 }
 
+# Whether something listens on the local port. Reads the listening sockets instead of
+# connecting: a test connection to gcloud's port makes it open an IAP connection to the
+# VM, which sshd logs as one that closed before the key exchange.
 function Test-LocalPort([int]$Port) {
-  $c = New-Object System.Net.Sockets.TcpClient
-  try {
-    $ar = $c.BeginConnect('127.0.0.1', $Port, $null, $null)
-    if ($ar.AsyncWaitHandle.WaitOne(500) -and $c.Connected) { return $true }
-    return $false
-  } catch { return $false } finally { $c.Close() }
+  return [bool]@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+    Where-Object { $_.Port -eq $Port }).Count
+}
+
+# A free local port for gcloud's end of an IAP tunnel, from 20000-39999. Not one Windows
+# hands out (port 0): those come from the range it also uses for outgoing connections, and
+# one taken in the moment before gcloud binds it fails with "Local port [n] is not available".
+function Get-FreeLocalPort {
+  for ($i = 0; $i -lt 50; $i++) {
+    $port = Get-Random -Minimum 20000 -Maximum 40000
+    if (Test-LocalPort $port) { continue }
+    # Binding it also skips ports that Windows reserves (netsh int ipv4 show excludedportrange).
+    $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+    try { $l.Start(); return $port } catch { continue } finally { $l.Stop() }
+  }
+  throw 'No free local port found in 20000-39999'
 }
 
 function Stop-ProcessTree($Process) {
@@ -198,8 +262,7 @@ function Stop-ProcessTree($Process) {
 # while gcloud is still loading (a few seconds); Wait-IapTunnel waits for it.
 function Start-IapTunnel {
   param([int]$RemotePort, [switch]$NoWait)
-  $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-  $l.Start(); $port = $l.LocalEndpoint.Port; $l.Stop()
+  $port = Get-FreeLocalPort
   $gcloudCmd = (Get-Command gcloud.cmd -ErrorAction Stop).Source
   $logDir = Join-Path $env:TEMP 'psc-browser-tunnel'
   New-Item -ItemType Directory -Force $logDir | Out-Null
@@ -358,26 +421,33 @@ function Get-SshArgs([string]$User, [string]$Strict, $Tunnel, [string[]]$Extra =
 }
 
 # Runs a bash script on the VM over IAP and ssh, retrying while a new VM starts sshd
-# (IAP answers 4003 until then). Returns ssh's exit code.
+# (IAP answers 4003 until then). Returns ssh's exit code. -Tunnel: one started earlier
+# with Start-IapTunnel -NoWait, used for the first attempt while it's still running.
 function Invoke-VmScript {
-  param([string]$Script, [string]$User, [string]$Strict, [int]$Attempts = 1)
+  param([string]$Script, [string]$User, [string]$Strict, [int]$Attempts = 1, $Tunnel)
   # Sent base64-encoded, so no quoting has to survive three shells; CRs from a Windows checkout are dropped.
   $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Script -replace "`r", '')))
   $rc = 255
+  $portTaken = $false
   for ($i = 1; $i -le $Attempts; $i++) {
-    $tunnel = $null
+    $open = $null   # not $tunnel: names ignore case, so that would clear -Tunnel
     try {
-      $tunnel = Start-IapTunnel -RemotePort 22
-      & ssh @(Get-SshArgs $User $Strict $tunnel) "echo $b64 | base64 -d | bash" | Out-Host
+      if ($i -eq 1 -and $Tunnel -and -not $Tunnel.Process.HasExited) { $open = $Tunnel; Wait-IapTunnel $open }
+      else { Stop-IapTunnel $Tunnel; $open = Start-IapTunnel -RemotePort 22 }
+      & ssh @(Get-SshArgs $User $Strict $open) "echo $b64 | base64 -d | bash" | Out-Host
       $rc = $LASTEXITCODE
     } catch {
       Write-Caution $_.Exception.Message
+      $portTaken = $_.Exception.Message -match 'Local port \[\d+\] is not available'
       $rc = 255
     } finally {
-      Stop-IapTunnel $tunnel
+      Stop-IapTunnel $open
     }
     if ($rc -ne 255) { break }
-    if ($i -lt $Attempts) { Write-Caution "Attempt $i of $Attempts failed; the VM may still be starting. Retrying in 15 seconds"; Start-Sleep 15 }
+    if ($i -lt $Attempts) {
+      if ($portTaken) { Write-Caution "Attempt $i of $Attempts failed: the local port was taken. Retrying with another"; continue }
+      Write-Caution "Attempt $i of $Attempts failed; the VM may still be starting. Retrying in 15 seconds"; Start-Sleep 15
+    }
   }
   return $rc
 }
