@@ -229,6 +229,38 @@ What the tests found and what was fixed before the commit:
 
 With a VM that had just been created, the early tunnel failed while sshd started, and the step retried every 15 seconds as before (49 seconds, three tunnels). The output of every step matched the old scripts' output, apart from those two fixes and the search's progress line. `psc.cmd setup` from nothing passed every step and opened the tunnel; `check`, `status` and `stop` passed with it open; `remove -Yes -RemoveKey` deleted the VM, rule and key, leaving no tunnel process.
 
+## macOS and Linux scripts: speed
+
+The same changes as on Windows, in `psc-browser-tunnel.sh` and `psc_tunnel_checks.py`:
+- Reads that don't depend on each other run side by side in `up`, `down`, `test-firewall`, `test-iam` and the settings search (8 projects at a time).
+- The Python checks read the gcloud account from its configuration files, as the bash script already did.
+- `check` and `test-path` start the IAP tunnel while they read the key and host keys.
+- Tunnel ports come from 20000-39999, and a taken port is retried at once.
+- `wait_iap` waits for gcloud's `Listening on port` line instead of connecting. gcloud runs with `PYTHONUNBUFFERED=1`, without which the line stays in its buffer. A listening-socket check (`lsof`, or `ss`) runs every 2 seconds in case the wording changes.
+- The tunnel checks Chrome's main process by its ID every second.
+
+No Mac was available, so the scripts ran in Git Bash on Windows 11. A stand-in let Python start `gcloud.cmd` and report Chrome as installed. Process start makes everything slower there than on a Mac, so the times compare the two versions, not what a Mac takes. Old and new took turns, two rounds each, against a test VM:
+
+| Command | Before | After |
+|---|---|---|
+| `up` with the VM and rule already there | 12.0 to 12.5 seconds | 8.8 to 8.9 |
+| `test-firewall` | 7.5 | 3.7 to 3.9 |
+| `test-iam` | 6.3 to 6.4 | 4.7 to 4.8 |
+| `check` | 7.5 to 7.9 | 6.2 to 6.4 |
+| `check-all` | 21.6 | 14.8 to 14.9 |
+| `find-settings`, searching all 7 projects | 18.4 to 18.5 | 11.0 to 11.2 |
+| Ending the tunnel's Chrome to the tunnel closing (a stand-in Chrome; a `ps` stand-in read `/proc`) | 4.1 to 4.2 | 1.9 |
+| sshd's log for three `check` runs and one reader: connections closed before the key exchange | 7 (two per tunnel) | 4 (gcloud's own check only) |
+
+Notes:
+- **`up` in Git Bash:** both versions enabled the three APIs again on every run. gcloud's output in Git Bash ends its lines in `\r`, so the names never matched; macOS and Linux output has no `\r`.
+- **Opening the tunnel:** 8.1 seconds in Git Bash with both versions, most of it in starting processes. `wait_iap` saw gcloud's line on its first look.
+- **Output:** each command printed the same as before, apart from the search's progress line and the IAP tunnel's line in `check`, which now comes before the key.
+- **`test-path`:** the VM half passed. The local half needs `lsof` and stopped the same way in both versions.
+- **Forced failure:** a copy of the script made to fail after the early tunnel started left no `gcloud` process; the exit trap stops it.
+- **Creating and removing:** `down --yes`, `up` (creating the rule and VM), `check` on the new VM (one 4003 retry, then 303), `test-firewall` and `down --yes --remove-key` passed. They left no VM, rule, OS Login key or temporary files.
+- **`down` with a stand-in gcloud and `DRY_RUN=1`:** two projects, where the tag list in one fails, another VM carries the tag, or neither. It kept the rule, named the other VMs, and deleted the rule, respectively. The background-read helpers also passed a unit test under `set -euo pipefail`.
+
 ## Not tested
 
 - `psc-browser-tunnel.sh` on Linux. Its Linux-only parts are the `ss` fallback when `lsof` is missing and `ip route` in `test-path`; Chrome starts as `google-chrome` or `chromium`
@@ -244,6 +276,7 @@ With a VM that had just been created, the early tunnel failed while sshd started
 - On Linux: everything, including Chrome exiting with its last window, the `ps` output, and launching the `.desktop` entry
 - A second account that uses the VM with only the roles in the README's [Teammates who use the same VM](README.md#teammates-who-use-the-same-vm), and two people sharing a VM with `AUTO_STOP=1`
 - Windows 10 (the Windows tests ran on Windows 11)
+- The speed changes in `psc-browser-tunnel.sh` and `psc_tunnel_checks.py` on macOS or Linux: bash 3.2, `lsof`, `ss`, a real Chrome and the tunnel's opening time (they ran in Git Bash on Windows)
 - The Windows scripts with an account that really lacks some permissions; the IAM check's fix was tested with simulated answers only, and its grant commands weren't run
 - RDP, and Windows Server or RHEL jump VMs
 - A Shared VPC host project, CMEK boot disks, and an Assured Workloads folder

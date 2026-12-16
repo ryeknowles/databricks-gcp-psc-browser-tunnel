@@ -226,6 +226,32 @@ port_open() {
   else (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; fi
 }
 
+# Whether something listens on the local port, without connecting to it where lsof (macOS)
+# or ss (Linux) can tell: a test connection to gcloud's port makes it open an IAP connection
+# to the VM, which sshd logs as one that closed before the key exchange.
+port_listening() {
+  if command -v lsof >/dev/null 2>&1; then lsof -nP -iTCP:"$1" -sTCP:LISTEN -t >/dev/null 2>&1
+  elif command -v ss >/dev/null 2>&1; then [ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]
+  else port_open "$1"; fi
+}
+
+# gcloud reads side by side, since each gcloud call spends about a second starting:
+# bg_read NAME ARGS... starts one, bg_join waits for all of them, and bg_out NAME prints a
+# read's output and returns gcloud's exit status.
+BG_DIR=; BG_PIDS=()
+bg_read() {
+  local n=$1; shift
+  [ -n "$BG_DIR" ] || BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/psc-reads.XXXXXX")
+  { if gcloud "$@" > "$BG_DIR/$n.out" 2>/dev/null; then echo 0; else echo $?; fi > "$BG_DIR/$n.rc"; } &
+  BG_PIDS+=($!)
+}
+bg_join() {
+  local p
+  for p in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do wait "$p" 2>/dev/null || true; done
+  BG_PIDS=()
+}
+bg_out() { cat "$BG_DIR/$1.out" 2>/dev/null; return "$(cat "$BG_DIR/$1.rc" 2>/dev/null || echo 1)"; }
+
 # --------------------------------------------------------------------------- IAP and ssh
 
 IAP_PID=; IAP_PORT=; IAP_LOG=; IAP_RPORT=; IAP_ERR=; SSH_PID=
@@ -248,6 +274,7 @@ cleanup() {
   set +e
   stop_ssh
   stop_iap
+  [ -n "$BG_DIR" ] && rm -rf "$BG_DIR"
   [ "$TUNNEL_OPENED" = 1 ] && rm -f "$TUNNEL_STATE" "$TUNNEL_STATE.stop"
   [ "$TUNNEL_OPENED" = 1 ] && close_tunnel_chrome
   if [ "$STOP_VM" = 1 ]; then
@@ -273,7 +300,8 @@ start_iap_nowait() {
   mkdir -p "$LOG_DIR"
   IAP_LOG="$LOG_DIR/iap-$IAP_PORT.log"
   gray "+ gcloud compute start-iap-tunnel $VM_NAME $IAP_RPORT --local-host-port=127.0.0.1:$IAP_PORT --zone $ZONE --project $PROJECT"
-  gcloud compute start-iap-tunnel "$VM_NAME" "$IAP_RPORT" --local-host-port="127.0.0.1:$IAP_PORT" \
+  # PYTHONUNBUFFERED: gcloud's "Listening on port" line reaches the log when it's printed.
+  PYTHONUNBUFFERED=1 gcloud compute start-iap-tunnel "$VM_NAME" "$IAP_RPORT" --local-host-port="127.0.0.1:$IAP_PORT" \
     --zone "$ZONE" --project "$PROJECT" > "$IAP_LOG" 2>&1 &
   IAP_PID=$!
 }
@@ -283,10 +311,13 @@ start_iap_nowait() {
 # rule lets IAP's range in) and returns 1.
 wait_iap() {
   local i
-  for i in $(seq 1 120); do
-    port_open "$IAP_PORT" && return 0
+  # gcloud prints "Listening on port [n]." once its port is open; the socket check, every
+  # 2 seconds, is in case a gcloud version words it otherwise.
+  for i in $(seq 1 240); do
+    grep -q '^Listening on port' "$IAP_LOG" 2>/dev/null && return 0
+    [ $((i % 8)) = 0 ] && port_listening "$IAP_PORT" && return 0
     kill -0 "$IAP_PID" 2>/dev/null || break
-    sleep 0.5
+    sleep 0.25
   done
   stop_iap
   IAP_ERR=$(grep '^ERROR' "$IAP_LOG" 2>/dev/null | tr '\n' ' ' || true)
@@ -419,12 +450,19 @@ set_ssh_opts() {
 }
 
 # Runs a bash script on the VM, retrying while a new VM starts sshd (IAP answers 4003 until
-# then). Prints the output; returns ssh's exit code.
+# then). Prints the output; returns ssh's exit code. The first attempt uses a tunnel started
+# earlier with start_iap_nowait, if it's still running.
 vm_script() {
-  local script=$1 attempts=${2:-1} i rc=255
+  local script=$1 attempts=${2:-1} i rc=255 opened
   for i in $(seq 1 "$attempts"); do
-    rc=255
-    if start_iap 22; then
+    rc=255; IAP_ERR=; opened=0
+    if [ "$i" = 1 ] && [ -n "$IAP_PID" ] && kill -0 "$IAP_PID" 2>/dev/null; then
+      if wait_iap; then opened=1; else warn "The IAP tunnel to port 22 didn't open: $IAP_ERR"; fi
+    else
+      stop_iap
+      start_iap 22 && opened=1
+    fi
+    if [ "$opened" = 1 ]; then
       set_ssh_opts
       rc=0
       printf '%s\n' "$script" | ssh "${SSH_OPTS[@]}" "$OSL_USER@127.0.0.1" 'bash -s' || rc=$?
@@ -432,6 +470,10 @@ vm_script() {
     fi
     [ "$rc" -ne 255 ] && return "$rc"
     if [ "$i" -lt "$attempts" ]; then
+      case "$IAP_ERR" in
+        *"Local port ["*"] is not available"*)
+          warn "Attempt $i of $attempts failed: the local port was taken. Retrying with another"; continue ;;
+      esac
       warn "Attempt $i of $attempts failed; the VM may still be starting. Retrying in 15 seconds"
       sleep 15
     fi
@@ -532,9 +574,17 @@ cmd_up() {
   show_account
   [ "$DRY_RUN" = 1 ] && step "DRY_RUN=1: changes are printed, not made"
 
+  # What already exists, read side by side.
+  bg_read apis services list --enabled --project "$PROJECT" --format='value(config.name)'
+  bg_read rule compute firewall-rules describe "$FW_RULE" --project "$NETWORK_PROJECT" --format='value(name)'
+  bg_read vm compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(name)'
+  bg_read eps compute forwarding-rules list --project "$NETWORK_PROJECT" --regions "$REGION" \
+    --filter="target~serviceAttachments" --format="table(name,IPAddress,network.basename(),pscConnectionStatus)"
+  bg_join
+
   step "APIs in $PROJECT"
   local enabled missing="" a
-  enabled=$(gcloud services list --enabled --project "$PROJECT" --format='value(config.name)' 2>/dev/null || true)
+  enabled=$(bg_out apis) || true
   for a in compute.googleapis.com iap.googleapis.com oslogin.googleapis.com; do
     case $'\n'"$enabled"$'\n' in *$'\n'"$a"$'\n'*) ;; *) missing="$missing $a" ;; esac
   done
@@ -550,7 +600,7 @@ cmd_up() {
   fi
 
   step "Firewall rule $NETWORK_PROJECT/$FW_RULE on $NETWORK: tcp:22,tcp:3389 from $IAP_RANGE to tag $TAG"
-  if gcloud compute firewall-rules describe "$FW_RULE" --project "$NETWORK_PROJECT" --format='value(name)' >/dev/null 2>&1; then
+  if [ -n "$(bg_out rule)" ]; then
     ok "Already exists; left as it is"
   else
     change gcloud compute firewall-rules create "$FW_RULE" --project "$NETWORK_PROJECT" \
@@ -560,7 +610,7 @@ cmd_up() {
 
   local subnet_uri="projects/$NETWORK_PROJECT/regions/$REGION/subnetworks/$SUBNET"
   step "VM $VM_NAME in $ZONE on $subnet_uri (no external IP, no service account)"
-  if gcloud compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(name)' >/dev/null 2>&1; then
+  if [ -n "$(bg_out vm)" ]; then
     ok "Already exists; left as it is"
   else
     # enable-guest-attributes publishes the VM's SSH host keys, so the other commands can check them.
@@ -577,8 +627,7 @@ cmd_up() {
 
   step "PSC endpoints to Databricks service attachments in $NETWORK_PROJECT, $REGION"
   local eps
-  eps=$(gcloud compute forwarding-rules list --project "$NETWORK_PROJECT" --regions "$REGION" \
-    --filter="target~serviceAttachments" --format="table(name,IPAddress,network.basename(),pscConnectionStatus)" 2>/dev/null || true)
+  eps=$(bg_out eps) || true
   if [ -n "$eps" ]; then printf '%s\n' "$eps" | sed 's/^/  /'
   else warn "None listed, or no permission to list them (compute.forwardingRules.list)"; fi
   step "Done. Next: $0 test-firewall (a new VM takes about a minute to start sshd)"
@@ -594,6 +643,9 @@ cmd_check() {
   local h r remote rc=0
   h=$(ws_host)
   r=$WORKSPACE_REGION
+  # gcloud takes a second or two to start the IAP tunnel; it does that while the key and the
+  # host keys are read. cleanup stops it if anything fails before vm_script.
+  start_iap_nowait 22
   init_oslogin_key
   init_known_hosts
   remote="
@@ -682,7 +734,7 @@ open_proxy() {
 }
 
 cmd_tunnel() {
-  local browser=1 keep_vm=0 a h attempts=3 how vm_note="" seen=0 missing=0 since rc
+  local browser=1 keep_vm=0 a h attempts=3 how vm_note="" seen=0 missing=0 since rc chrome_pid="" pass=0
   for a in "$@"; do
     case "$a" in
       --no-browser) browser=0 ;;
@@ -729,12 +781,18 @@ cmd_tunnel() {
     step "$how closes the tunnel$vm_note. So do Ctrl-C and ./psc.sh stop."
   fi
 
+  # Checked every second. Chrome's main process is watched by its process ID, which costs next
+  # to nothing; the process list is read until Chrome is found, after that process ends, and
+  # every 30 seconds in case the ID was reused. Two misses in a row mean it was closed, so a
+  # Chrome that restarts itself (after an update, for example) doesn't close the tunnel.
   since=$(date +%s)
   while true; do
-    sleep 3
+    sleep 1
+    pass=$((pass + 1))
     if [ -f "$TUNNEL_STATE.stop" ]; then step "Stop requested"; break; fi
-    if [ "$browser" = 1 ]; then
-      if [ -n "$(tunnel_chrome_pid)" ]; then seen=1; missing=0
+    if [ "$browser" = 1 ] && { [ -z "$chrome_pid" ] || ! kill -0 "$chrome_pid" 2>/dev/null || [ $((pass % 30)) = 0 ]; }; then
+      chrome_pid=$(tunnel_chrome_pid)
+      if [ -n "$chrome_pid" ]; then seen=1; missing=0
       elif [ "$seen" = 1 ]; then
         missing=$((missing + 1))
         if [ "$missing" -ge 2 ]; then step "The tunnel's Chrome was closed"; break; fi
@@ -763,6 +821,8 @@ cmd_test_path() {
   checks test-path-local || failed=$((failed + 1))
 
   step "On $VM_NAME"
+  # gcloud starts the IAP tunnel while the key and the host keys are read.
+  start_iap_nowait 22
   init_oslogin_key
   init_known_hosts
   local remote
@@ -811,8 +871,21 @@ cmd_down() {
   show_account
   [ "$DRY_RUN" = 1 ] && step "DRY_RUN=1: changes are printed, not made"
 
+  # The reads, side by side: the VM, the rule, and other VMs that carry the rule's tag.
+  local projects i=0 vm_exists rule_exists
+  projects=$(printf '%s\n%s\n' "$PROJECT" "$NETWORK_PROJECT" | sort -u)
+  bg_read vm compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(name)'
+  bg_read rule compute firewall-rules describe "$FW_RULE" --project "$NETWORK_PROJECT" --format='value(name)'
+  for p in $projects; do
+    bg_read "others$i" compute instances list --project "$p" --filter="tags.items=$TAG AND name!=$VM_NAME" --format='value(name)'
+    i=$((i + 1))
+  done
+  bg_join
+  vm_exists=$(bg_out vm) || true
+  rule_exists=$(bg_out rule) || true
+
   step "VM $VM_NAME in $PROJECT, $ZONE"
-  if gcloud compute instances describe "$VM_NAME" --zone "$ZONE" --project "$PROJECT" --format='value(name)' >/dev/null 2>&1; then
+  if [ -n "$vm_exists" ]; then
     change gcloud compute instances delete "$VM_NAME" --zone "$ZONE" --project "$PROJECT" ${quiet:+"$quiet"} \
       || warn "VM $VM_NAME not deleted"
   else
@@ -821,16 +894,17 @@ cmd_down() {
 
   step "Firewall rule $FW_RULE in $NETWORK_PROJECT"
   local list list_failed=""
-  for p in $(printf '%s\n%s\n' "$PROJECT" "$NETWORK_PROJECT" | sort -u); do
-    if list=$(gcloud compute instances list --project "$p" --filter="tags.items=$TAG AND name!=$VM_NAME" \
-      --format='value(name)' 2>/dev/null); then
+  i=0
+  for p in $projects; do
+    if list=$(bg_out "others$i"); then
       others="$others $(printf '%s' "$list" | tr '\n' ' ')"
     else
       list_failed="$list_failed $p"
     fi
+    i=$((i + 1))
   done
   others=$(echo $others)
-  if ! gcloud compute firewall-rules describe "$FW_RULE" --project "$NETWORK_PROJECT" --format='value(name)' >/dev/null 2>&1; then
+  if [ -z "$rule_exists" ]; then
     ok "Not found; nothing to delete"
   elif [ -n "$list_failed" ]; then
     warn "Kept: couldn't list the VMs in$list_failed (needs compute.instances.list) to check that none still carries the tag $TAG"

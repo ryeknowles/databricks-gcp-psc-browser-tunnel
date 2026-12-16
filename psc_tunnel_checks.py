@@ -20,10 +20,12 @@ list fails (for example inside a VPC Service Controls perimeter).
   psc_tunnel_checks.py ttl-seconds 1d
 """
 
+import concurrent.futures
 import datetime
 import ipaddress
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -56,16 +58,35 @@ def die(msg):
 LAST_ERROR = ['']
 
 
-def gcloud(*args):
-    """gcloud for reads: stdout, or None when gcloud fails (its error is in LAST_ERROR[0])."""
+def _gcloud_read(args):
+    """(stdout, '') or (None, gcloud's error)."""
     r = subprocess.run(['gcloud', *args], capture_output=True, text=True)
     # List commands exit 0 with "Some requests did not succeed" when, for example, a VPC
     # Service Controls perimeter refuses them; that counts as a failure here.
     if r.returncode == 0 and 'Some requests did not succeed' not in r.stderr:
-        return r.stdout
+        return r.stdout, ''
     lines = [l.strip() for l in r.stderr.splitlines() if l.strip() and not l.startswith('WARNING: Some requests')]
-    LAST_ERROR[0] = ' '.join(lines)[:400]
-    return None
+    return None, ' '.join(lines)[:400]
+
+
+def gcloud(*args):
+    """gcloud for reads: stdout, or None when gcloud fails (its error is in LAST_ERROR[0])."""
+    out, err = _gcloud_read(args)
+    if out is None:
+        LAST_ERROR[0] = err
+    return out
+
+
+def gcloud_parallel(*calls):
+    """gcloud reads that don't depend on each other, side by side: each gcloud call spends
+    about a second starting. One argument tuple per read; returns [(stdout or None, error)]
+    in the same order."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(_gcloud_read, calls))
+
+
+def as_json(out):
+    return json.loads(out) if out and out.strip() else None
 
 
 def gcloud_error_hint():
@@ -95,8 +116,37 @@ def need(*names):
         sys.exit(1)
 
 
+def active_account():
+    """The account gcloud will use, read from its configuration files as
+    psc-browser-tunnel.sh does; asking gcloud takes about a second, so it's the fallback."""
+    if S.get('CLOUDSDK_CORE_ACCOUNT'):
+        return S['CLOUDSDK_CORE_ACCOUNT']
+    d = S.get('CLOUDSDK_CONFIG') or os.path.join(os.path.expanduser('~'), '.config', 'gcloud')
+    name = S.get('CLOUDSDK_ACTIVE_CONFIG_NAME')
+    if not name:
+        try:
+            with open(os.path.join(d, 'active_config')) as f:
+                name = f.read().strip()
+        except OSError:
+            name = ''
+    section = ''
+    try:
+        with open(os.path.join(d, 'configurations', f'config_{name or "default"}')) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith('['):
+                    section = line.strip('[] ')
+                elif section == 'core' and re.match(r'account\s*=', line):
+                    acct = line.split('=', 1)[1].strip()
+                    if acct:
+                        return acct
+    except OSError:
+        pass
+    return (gcloud('config', 'get-value', 'account') or '').strip()
+
+
 def show_account():
-    acct = (gcloud('config', 'get-value', 'account') or '').strip()
+    acct = active_account()
     if not acct:
         die('no active gcloud account; run: gcloud auth login')
     step(f'gcloud account: {acct}')
@@ -310,7 +360,7 @@ def _find_settings(argv):
     if not accounts:
         bad('Log in first: gcloud auth login')
         sys.exit(1)
-    active = S.get('GCLOUD_ACCOUNT') or (gcloud('config', 'get-value', 'account') or '').strip()
+    active = S.get('GCLOUD_ACCOUNT') or active_account()
     active_at = accounts.index(active) if active in accounts else 0
     # With the file as it is, the account is the one the other steps use: GCLOUD_ACCOUNT, or gcloud's active one.
     account = accounts[active_at] if offer_first else \
@@ -325,17 +375,20 @@ def _find_settings(argv):
             use_the_file()
 
     # --- Endpoints
-    def endpoints(in_project, quiet=False):
+    def endpoints(in_project, read=None):
         """Rows for the PSC endpoints to Databricks in a project, or None when the list failed.
         Databricks has two service attachments per region for a workspace: plproxy-... (the
         web app and REST API) and ngrok-... (the secure cluster connectivity relay). An inbound
         endpoint goes to plproxy alone. A back-end setup has an endpoint to each, in the
         workspace's VPC, so a plproxy endpoint on a network that also has an ngrok one is taken
-        for the back-end REST API endpoint. regional-plproxy-... endpoints aren't for the browser."""
-        eps = gcloud_json('compute', 'forwarding-rules', 'list', '--project', in_project,
-                          '--filter=target~serviceAttachments', '--quiet')
-        if eps is None:
+        for the back-end REST API endpoint. regional-plproxy-... endpoints aren't for the browser.
+        read: the (stdout, error) of that list, run earlier with gcloud_parallel."""
+        out, err = read or _gcloud_read(('compute', 'forwarding-rules', 'list', '--project', in_project,
+                                         '--filter=target~serviceAttachments', '--quiet', '--format=json'))
+        if out is None:
+            LAST_ERROR[0] = err
             return None
+        eps = as_json(out) or []
         relay_nets = {e.get('network') for e in eps if base(e.get('target')).startswith('ngrok')}
         rows = []
         for e in eps:
@@ -376,13 +429,17 @@ def _find_settings(argv):
             projects = exact or [p for p in projects if f in p]
             if not projects:
                 bad(f"No project matches '{f}'"); stop_search()
-        gray(f'  {len(projects)} project(s); a few seconds each')
+        gray(f'  {len(projects)} project(s), up to 8 at a time')
         os.environ['CLOUDSDK_CORE_DISABLE_PROMPTS'] = '1'  # don't offer to enable the Compute API where it's off
         found = []
-        for n, p in enumerate(projects, 1):
+        for n in range(0, len(projects), 8):
+            batch = projects[n:n + 8]
             if sys.stdout.isatty():
-                print(f'\r  [{n}/{len(projects)}] {p[:60]:<60}', end='', flush=True)
-            found += [r for r in endpoints(p) or [] if r['kind'] == 'inbound']
+                print(f'\r  [{n + len(batch)}/{len(projects)}] {", ".join(batch)[:60]:<60}', end='', flush=True)
+            reads = gcloud_parallel(*[('compute', 'forwarding-rules', 'list', '--project', p,
+                                       '--filter=target~serviceAttachments', '--quiet', '--format=json') for p in batch])
+            for p, read in zip(batch, reads):
+                found += [r for r in endpoints(p, read) or [] if r['kind'] == 'inbound']
         if sys.stdout.isatty():
             print('\r' + ' ' * 70 + '\r', end='')
         os.environ.pop('CLOUDSDK_CORE_DISABLE_PROMPTS', None)
@@ -685,9 +742,20 @@ def test_firewall(argv):
     vm_name, zone, project = S.get('VM_NAME', 'psc-jump-vm'), S['ZONE'], S['PROJECT']
     tag = S.get('TAG', 'iap-jump')
 
+    # The four reads don't depend on each other, so they run side by side.
+    (vm_out, vm_err), (order_out, _), (eff_out, eff_err), (eps_out, _) = gcloud_parallel(
+        ('compute', 'instances', 'describe', vm_name, '--zone', zone, '--project', project, '--format=json'),
+        ('compute', 'networks', 'describe', S['NETWORK'], '--project', S['NETWORK_PROJECT'],
+         '--format=value(networkFirewallPolicyEnforcementOrder)'),
+        ('compute', 'instances', 'network-interfaces', 'get-effective-firewalls', vm_name,
+         '--zone', zone, '--project', project, '--format=json'),
+        ('compute', 'forwarding-rules', 'list', '--project', S['NETWORK_PROJECT'],
+         '--regions', S['REGION'], '--filter=target~serviceAttachments', '--format=json'))
+
     step(f'VM {vm_name} in {project}, {zone}')
-    vm = gcloud_json('compute', 'instances', 'describe', vm_name, '--zone', zone, '--project', project)
+    vm = as_json(vm_out)
     if not vm:
+        LAST_ERROR[0] = vm_err
         die(f'VM {vm_name} not found; run ./psc-browser-tunnel.sh up first ({gcloud_error_hint()})')
     nic = (vm.get('networkInterfaces') or [{}])[0]
     tags = (vm.get('tags') or {}).get('items') or []
@@ -709,14 +777,12 @@ def test_firewall(argv):
     else:
         warn("enable-oslogin isn't TRUE in the VM metadata (it may be set on the project)")
     network_url = nic.get('network', '')
-    order = (gcloud('compute', 'networks', 'describe', S['NETWORK'], '--project', S['NETWORK_PROJECT'],
-                    '--format=value(networkFirewallPolicyEnforcementOrder)') or '').strip() or 'AFTER_CLASSIC_FIREWALL'
+    order = (order_out or '').strip() or 'AFTER_CLASSIC_FIREWALL'
 
     step("Rules and policies that apply to the VM's network interface")
-    eff = gcloud_json('compute', 'instances', 'network-interfaces', 'get-effective-firewalls', vm_name,
-                      '--zone', zone, '--project', project)
+    eff = as_json(eff_out)
     if not eff:
-        die("couldn't read the effective firewalls (needs compute.instances.getEffectiveFirewalls)")
+        die(f"couldn't read the effective firewalls (needs compute.instances.getEffectiveFirewalls): {eff_err}")
     policies = [p for p in eff.get('firewallPolicys') or [] if p]
     print(f"  VPC firewall rules: {len([r for r in eff.get('firewalls') or [] if r])}")
     print(f"  Firewall policies: {'; '.join(policy_label(p) for p in policies) if policies else 'none'}")
@@ -739,9 +805,7 @@ def test_firewall(argv):
     verdict('tcp:3389 (RDP, optional)', {'dir': 'INGRESS', 'peer': IAP_RANGE, 'port': 3389}, False)
 
     step(f"Egress to the PSC endpoints to Databricks on {S['NETWORK']}")
-    eps = [e for e in gcloud_json('compute', 'forwarding-rules', 'list', '--project', S['NETWORK_PROJECT'],
-                                  '--regions', S['REGION'], '--filter=target~serviceAttachments') or []
-           if e and base(e.get('network')) == S['NETWORK']]
+    eps = [e for e in as_json(eps_out) or [] if e and base(e.get('network')) == S['NETWORK']]
     if not eps:
         warn(f"No PSC endpoints to service attachments found on {S['NETWORK']} in {S['REGION']} (or no permission to list them)")
     for ep in eps:
@@ -867,13 +931,19 @@ def test_iam(argv):
         else:
             die(f'unknown option {a}')
     account = show_account()
-    imp = (gcloud('config', 'get-value', 'auth/impersonate_service_account') or '').strip()
+    # These reads don't depend on each other, so they run side by side; the organization above
+    # the VM project matters only for the commands that log in to the VM.
+    calls = [('config', 'get-value', 'auth/impersonate_service_account'), ('auth', 'print-access-token')]
+    if set(scripts) & {4, 5, 6}:
+        calls.append(('projects', 'get-ancestors', S['PROJECT'], '--format=value(id,type)'))
+    reads = gcloud_parallel(*calls)
+    imp = (reads[0][0] or '').strip()
     if imp:
         account = imp
         step(f'Impersonating {account}')
     if not member:
         member = f'serviceAccount:{account}' if account.endswith('.gserviceaccount.com') else f'user:{account}'
-    token = (gcloud('auth', 'print-access-token') or '').strip()
+    token = (reads[1][0] or '').strip()
     if not token:
         die('gcloud auth print-access-token failed; run: gcloud auth login')
 
@@ -921,7 +991,7 @@ def test_iam(argv):
     # Users from outside the VM project's organization need roles/compute.osLoginExternalUser there.
     org_note = None
     if set(scripts) & {4, 5, 6}:
-        anc = gcloud('projects', 'get-ancestors', P, '--format=value(id,type)') or ''
+        anc = reads[2][0] or ''
         org = next((l.split('\t')[0] for l in anc.splitlines() if l.endswith('\torganization')), None)
         domain = (gcloud('organizations', 'describe', org, '--format=value(displayName)') or '').strip() if org else ''
         is_sa = account.endswith('.gserviceaccount.com')
@@ -1192,10 +1262,21 @@ def test_path_local(argv):
 # --------------------------------------------------------------------------- small helpers
 
 def free_port(argv):
-    s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    print(s.getsockname()[1])
-    s.close()
+    """A free local port for gcloud's end of an IAP tunnel, from 20000-39999. Not one the system
+    hands out (port 0): those come from the range it also uses for outgoing connections, and one
+    taken in the moment before gcloud binds it fails with "Local port [n] is not available"."""
+    for _ in range(50):
+        port = random.randint(20000, 39999)
+        s = socket.socket()
+        try:
+            s.bind(('127.0.0.1', port))
+        except OSError:
+            continue
+        finally:
+            s.close()
+        print(port)
+        return
+    die('no free local port found in 20000-39999')
 
 
 def oslogin_user(argv):
